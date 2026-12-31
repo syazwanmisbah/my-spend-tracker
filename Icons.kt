@@ -112,6 +112,100 @@ object SpendIcons {
         }
     }
 
+    val Close: ImageVector = buildIcon("Close") {
+        stroke(width = 2.1f) {
+            moveTo(6f, 6f)
+            lineTo(18f, 18f)
+            moveTo(18f, 6f)
+            lineTo(6f, 18f)
+        }
+    }
+
+    val Check: ImageVector = buildIcon("Check") {
+        stroke(width = 2.2f) {
+            moveTo(5f, 12.5f)
+            lineTo(9.8f, 17.2f)
+            lineTo(19f, 7.5f)
+        }
+    }
+
+    val Search: ImageVector = buildIcon("Search") {
+        stroke {
+            circlePath(11f, 11f, 6.5f)
+            moveTo(16f, 16f)
+            lineTo(20.5f, 20.5f)
+        }
+    }
+
+    val Filter: ImageVector = buildIcon("Filter") {
+        stroke {
+            moveTo(4f, 7f)
+            lineTo(20f, 7f)
+            moveTo(7f, 12f)
+            lineTo(17f, 12f)
+            moveTo(10f, 17f)
+            lineTo(14f, 17f)
+        }
+    }
+
+    val Sort: ImageVector = buildIcon("Sort") {
+        stroke {
+            moveTo(8f, 5f)
+            lineTo(8f, 19f)
+            moveTo(5f, 8f)
+            lineTo(8f, 5f)
+            lineTo(11f, 8f)
+            moveTo(16f, 19f)
+            lineTo(16f, 5f)
+            moveTo(13f, 16f)
+            lineTo(16f, 19f)
+            lineTo(19f, 16f)
+        }
+    }
+
+    val Calendar: ImageVector = buildIcon("Calendar") {
+        stroke {
+            roundedRectPath(3.5f, 5.5f, 20.5f, 20.5f, 2.3f)
+            moveTo(3.5f, 10f)
+            lineTo(20.5f, 10f)
+            moveTo(8f, 3.5f)
+            lineTo(8f, 7f)
+            moveTo(16f, 3.5f)
+            lineTo(16f, 7f)
+        }
+    }
+
+    val Clock: ImageVector = buildIcon("Clock") {
+        stroke {
+            circlePath(12f, 12f, 8.5f)
+            moveTo(12f, 7.5f)
+            lineTo(12f, 12f)
+            lineTo(15.5f, 14.2f)
+        }
+    }
+
+    val Notes: ImageVector = buildIcon("Notes") {
+        stroke {
+            roundedRectPath(4.5f, 3.5f, 19.5f, 20.5f, 2.2f)
+            moveTo(8f, 8.5f)
+            lineTo(16f, 8.5f)
+            moveTo(8f, 12.5f)
+            lineTo(16f, 12.5f)
+            moveTo(8f, 16.5f)
+            lineTo(13f, 16.5f)
+        }
+    }
+
+    val CreditCard: ImageVector = buildIcon("CreditCard") {
+        stroke {
+            roundedRectPath(3f, 5.5f, 21f, 18.5f, 2.4f)
+            moveTo(3f, 10f)
+            lineTo(21f, 10f)
+            moveTo(7f, 14.8f)
+            lineTo(11.5f, 14.8f)
+        }
+    }
+
     val MoreVert: ImageVector = buildIcon("MoreVert") {
         stroke(width = 2.2f) {
             circlePath(12f, 5.5f, 0.9f)
@@ -302,7 +396,6 @@ object SpendIcons {
         }
     }
 
-    // Category Vector Icons
     val Food: ImageVector = buildIcon("Food") {
         stroke {
             moveTo(7f, 4f)
@@ -425,7 +518,7 @@ object SpendIcons {
             "bills", "utilities", "telco" -> Bills
             "entertainment", "movies", "games", "subscriptions" -> Entertainment
             "healthcare", "health", "medical", "pharmacy" -> Healthcare
-            "income", "salary" -> TrendUp
+            "income", "salary", "bonus", "freelance", "refund" -> TrendUp
             else -> Tag
         }
     }
