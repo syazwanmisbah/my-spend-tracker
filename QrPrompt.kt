@@ -12,24 +12,51 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
-import java.util.*
+import java.util.Locale
 
 object QrPromptHelper {
-    const val CHANNEL_ID = "blind_qr_prompt"
+    const val QR_CHANNEL_ID = "blind_qr_prompt"
+    const val LOGGED_CHANNEL_ID = "expense_logged_alerts"
     const val KEY_REPLY = "key_qr_reply"
+    const val KEY_CATEGORY_REPLY = "key_category_reply"
 
-    fun showPrompt(context: Context, existingId: Int? = null, retryHint: Boolean = false) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
+    private var activeQrNotifId: Int = -1
+
+    private fun canPostNotifications(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun cancelActivePrompt(context: Context) {
+        if (activeQrNotifId > 0) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(activeQrNotifId)
+            activeQrNotifId = -1
+        }
+    }
+
+    fun showPrompt(
+        context: Context,
+        provider: String = "Samsung Wallet QR",
+        existingId: Int? = null,
+        retryHint: Boolean = false
+    ) {
+        if (!canPostNotifications(context)) return
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Samsung Wallet QR Prompt", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(QR_CHANNEL_ID, "Samsung Wallet QR Prompt", NotificationManager.IMPORTANCE_HIGH)
         )
 
-        val notifId = existingId ?: ((System.currentTimeMillis() % 80000).toInt() + 5000)
-        val intent = Intent(context, QrQuickReplyReceiver::class.java).putExtra("notif_id", notifId)
+        val notifId = existingId ?: ((System.currentTimeMillis() % 70000).toInt() + 5000)
+        activeQrNotifId = notifId
+
+        val intent = Intent(context, QrQuickReplyReceiver::class.java).apply {
+            action = "com.personal.spendtracker.QR_AMOUNT_$notifId"
+            putExtra("action_mode", "qr_amount")
+            putExtra("notif_id", notifId)
+            putExtra("provider", provider)
+        }
         val mutableFlag = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -51,12 +78,12 @@ object QrPromptHelper {
         val bodyText = if (retryHint) {
             "Couldn't find a number — type e.g. 12.50 or 12.50 Mamak"
         } else {
-            "Samsung Wallet hid the QR amount. Tap below to log it fast."
+            "Amount hidden by wallet. Enter RM below, then pick a category."
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, QR_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_input_add)
-            .setContentTitle("Maybank QR Paid via Samsung Wallet")
+            .setContentTitle("$provider Paid via Samsung Wallet")
             .setContentText(bodyText)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -65,48 +92,201 @@ object QrPromptHelper {
 
         nm.notify(notifId, notification)
     }
+
+    fun showExpenseLoggedNotification(context: Context, expense: Expense) {
+        if (!canPostNotifications(context) || expense.id <= 0L) return
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(
+                LOGGED_CHANNEL_ID,
+                "Logged Transactions & Categorisation",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+        )
+
+        val notifId = 20000 + (expense.id % 50000).toInt()
+        val db = ExpenseDb(context)
+        val allCats = db.getCategories()
+
+        // Prefer pinned categories for 1-tap buttons, skipping the already-assigned category when possible
+        val candidates = allCats.filter { !it.name.equals(expense.category, ignoreCase = true) }
+        val quickTwo = candidates.take(2)
+        val quickNames = quickTwo.map { it.name.lowercase(Locale.US) }.toSet()
+        val remainingChoices = candidates
+            .filter { it.name.lowercase(Locale.US) !in quickNames }
+            .map { it.name as CharSequence }
+            .take(5)
+            .toTypedArray()
+
+        // Tapping the notification body opens the app directly to the full Category Picker for this expense
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            putExtra("pick_category_expense_id", expense.id)
+        }
+        val immutableFlag = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val contentPending = PendingIntent.getActivity(
+            context,
+            notifId * 10,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+        )
+
+        val amtFormatted = String.format(Locale.US, "RM %.2f", expense.amount)
+        val builder = NotificationCompat.Builder(context, LOGGED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_save)
+            .setContentTitle("Logged $amtFormatted • ${expense.merchant}")
+            .setContentText("Category: ${expense.category} (${expense.source}) • Tap to change")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentPending)
+            .setAutoCancel(true)
+
+        // Up to 2 direct 1-tap category buttons
+        quickTwo.forEachIndexed { index, catItem ->
+            val directIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
+                action = "com.personal.spendtracker.SET_CAT_${expense.id}_$index"
+                putExtra("action_mode", "set_category_direct")
+                putExtra("notif_id", notifId)
+                putExtra("expense_id", expense.id)
+                putExtra("category_name", catItem.name)
+            }
+            val directPending = PendingIntent.getBroadcast(
+                context,
+                notifId * 10 + index + 1,
+                directIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+            )
+            builder.addAction(0, catItem.name, directPending)
+        }
+
+        // 3rd button: inline category chips + custom category text input
+        val pickIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
+            action = "com.personal.spendtracker.PICK_CAT_${expense.id}"
+            putExtra("action_mode", "set_category_input")
+            putExtra("notif_id", notifId)
+            putExtra("expense_id", expense.id)
+        }
+        val mutableFlag = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val pickPending = PendingIntent.getBroadcast(
+            context,
+            notifId * 10 + 9,
+            pickIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+        )
+        val catRemoteBuilder = RemoteInput.Builder(KEY_CATEGORY_REPLY)
+            .setLabel("Pick or type new category")
+        if (remainingChoices.isNotEmpty()) {
+            catRemoteBuilder.setChoices(remainingChoices)
+        }
+        val pickAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_edit,
+            "Category ▾",
+            pickPending
+        ).addRemoteInput(catRemoteBuilder.build()).build()
+
+        builder.addAction(pickAction)
+        nm.notify(notifId, builder.build())
+    }
 }
 
 class QrQuickReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val mode = intent.getStringExtra("action_mode") ?: "qr_amount"
         val notifId = intent.getIntExtra("notif_id", 5000)
-        val reply = RemoteInput.getResultsFromIntent(intent)
-            ?.getCharSequence(QrPromptHelper.KEY_REPLY)
-            ?.toString()
-            ?.trim()
-            ?: return
-
-        val numMatch = Regex("""\d+(?:[.,]\d{1,2})?""").find(reply)
-        val amount = numMatch?.value?.replace(",", ".")?.toDoubleOrNull()
-
-        if (numMatch == null || amount == null || amount <= 0.0) {
-            QrPromptHelper.showPrompt(context, existingId = notifId, retryHint = true)
-            return
-        }
-
-        val leftover = reply.removeRange(numMatch.range)
-            .replace(Regex("""\bRM\b""", RegexOption.IGNORE_CASE), "")
-            .trim(' ', '-', ':', ',')
-        val merchant = leftover.ifBlank { "Maybank QR" }
-
-        ExpenseDb(context).insertIfNotDuplicate(
-            Expense(
-                amount = amount,
-                merchant = merchant,
-                source = "Samsung Wallet QR",
-                pkg = "spay_qr_prompt",
-                timestamp = System.currentTimeMillis()
-            ),
-            bypassDedup = true
-        )
-
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val done = NotificationCompat.Builder(context, QrPromptHelper.CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_input_add)
-            .setContentTitle(String.format(Locale.US, "Saved RM %.2f", amount))
-            .setContentText(merchant)
-            .setTimeoutAfter(2500L)
+        val db = ExpenseDb(context)
+
+        when (mode) {
+            "qr_amount" -> {
+                val provider = intent.getStringExtra("provider") ?: "Samsung Wallet QR"
+                val reply = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(QrPromptHelper.KEY_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    ?: return
+
+                val numMatch = Regex("""\d+(?:[.,]\d{1,2})?""").find(reply)
+                val amount = numMatch?.value?.replace(",", ".")?.toDoubleOrNull()
+
+                if (numMatch == null || amount == null || amount <= 0.0) {
+                    QrPromptHelper.showPrompt(context, provider = provider, existingId = notifId, retryHint = true)
+                    return
+                }
+
+                val leftover = reply.removeRange(numMatch.range)
+                    .replace(Regex("""\b(?:RM|MYR)\b""", RegexOption.IGNORE_CASE), "")
+                    .trim(' ', '-', ':', ',')
+                val merchant = leftover.ifBlank { provider }
+                val initialCategory = TransactionParser.suggestCategory(merchant, provider)
+
+                val saved = db.insertIfNotDuplicate(
+                    Expense(
+                        amount = amount,
+                        merchant = merchant,
+                        source = provider,
+                        pkg = "manual",
+                        timestamp = System.currentTimeMillis(),
+                        category = initialCategory
+                    ),
+                    bypassDedup = true
+                )
+
+                // Finish inline reply spinner cleanly, then show the Logged + Category Picker notification
+                val donePrompt = NotificationCompat.Builder(context, QrPromptHelper.QR_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_save)
+                    .setContentTitle("Amount captured")
+                    .setTimeoutAfter(400L)
+                    .build()
+                nm.notify(notifId, donePrompt)
+
+                if (saved != null) {
+                    QrPromptHelper.showExpenseLoggedNotification(context, saved)
+                }
+            }
+
+            "set_category_direct" -> {
+                val expenseId = intent.getLongExtra("expense_id", -1L)
+                val chosenCat = intent.getStringExtra("category_name").orEmpty().trim()
+                if (expenseId > 0 && chosenCat.isNotBlank()) {
+                    db.updateCategory(expenseId, chosenCat)
+                    confirmCategoryUpdated(context, nm, notifId, db.getExpenseById(expenseId), chosenCat)
+                }
+            }
+
+            "set_category_input" -> {
+                val expenseId = intent.getLongExtra("expense_id", -1L)
+                val chosenCat = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(QrPromptHelper.KEY_CATEGORY_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (expenseId > 0 && chosenCat.isNotBlank()) {
+                    db.updateCategory(expenseId, chosenCat)
+                    confirmCategoryUpdated(context, nm, notifId, db.getExpenseById(expenseId), chosenCat)
+                }
+            }
+        }
+    }
+
+    private fun confirmCategoryUpdated(
+        context: Context,
+        nm: NotificationManager,
+        notifId: Int,
+        expense: Expense?,
+        category: String
+    ) {
+        val title = if (expense != null) {
+            String.format(Locale.US, "Saved RM %.2f • %s", expense.amount, expense.merchant)
+        } else {
+            "Category Updated"
+        }
+        val confirm = NotificationCompat.Builder(context, QrPromptHelper.LOGGED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_save)
+            .setContentTitle(title)
+            .setContentText("Category: $category")
+            .setTimeoutAfter(2200L)
+            .setAutoCancel(true)
             .build()
-        nm.notify(notifId, done)
+        nm.notify(notifId, confirm)
     }
 }
