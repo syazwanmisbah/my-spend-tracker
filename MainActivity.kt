@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,6 +58,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
+                val snackbarHostState = remember { SnackbarHostState() }
+                val scope = rememberCoroutineScope()
+
                 var expenses by remember { mutableStateOf(db.getAll()) }
                 var categories by remember { mutableStateOf(db.getCategories()) }
                 var selectedFilter by remember { mutableStateOf("All") }
@@ -66,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 var showAddDialog by remember { mutableStateOf(false) }
                 var showCategoriesDialog by remember { mutableStateOf(false) }
                 var showDebugDialog by remember { mutableStateOf(false) }
+                var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
                 var editingExpense by remember {
                     mutableStateOf(
                         if (initialPickExpenseId > 0) db.getExpenseById(initialPickExpenseId) else null
@@ -102,6 +107,7 @@ class MainActivity : ComponentActivity() {
                 val sdf = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
 
                 Scaffold(
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     floatingActionButton = {
                         FloatingActionButton(onClick = { showAddDialog = true }) {
                             Text("+", style = MaterialTheme.typography.headlineSmall)
@@ -260,7 +266,7 @@ class MainActivity : ComponentActivity() {
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 TextButton(
-                                                    onClick = { db.deleteById(item.id) },
+                                                    onClick = { pendingDeleteExpense = item },
                                                     contentPadding = PaddingValues(0.dp)
                                                 ) {
                                                     Text("Delete", style = MaterialTheme.typography.labelSmall)
@@ -272,6 +278,70 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+
+                // 0. Confirm Delete Dialog + Undo Snackbar
+                pendingDeleteExpense?.let { target ->
+                    AlertDialog(
+                        onDismissRequest = { pendingDeleteExpense = null },
+                        title = { Text("Delete Transaction?") },
+                        text = {
+                            Text(
+                                String.format(
+                                    Locale.US,
+                                    "Remove RM %.2f • %s (%s)?",
+                                    target.amount,
+                                    target.merchant,
+                                    target.category
+                                )
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                ),
+                                onClick = {
+                                    val deletedCopy = target
+                                    pendingDeleteExpense = null
+                                    db.deleteById(deletedCopy.id)
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val result = snackbarHostState.showSnackbar(
+                                            message = String.format(
+                                                Locale.US,
+                                                "Deleted RM %.2f • %s",
+                                                deletedCopy.amount,
+                                                deletedCopy.merchant
+                                            ),
+                                            actionLabel = "Undo",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            val restorePkg = if (deletedCopy.pkg == "manual" &&
+                                                deletedCopy.source.contains("QR", ignoreCase = true)
+                                            ) {
+                                                "manual_restored"
+                                            } else {
+                                                deletedCopy.pkg
+                                            }
+                                            db.insertIfNotDuplicate(
+                                                deletedCopy.copy(id = 0, pkg = restorePkg),
+                                                bypassDedup = true
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Delete")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingDeleteExpense = null }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
 
                 // 1. Choose / Change Category Dialog for any Expense
@@ -416,7 +486,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // 3. Add Manual Expense Dialog (with Category Picker)
+                // 3. Add Manual Expense Dialog
                 if (showAddDialog) {
                     var merchant by remember { mutableStateOf("") }
                     var amountText by remember { mutableStateOf("") }
@@ -488,7 +558,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // 4. Debug Dialog (with Log All Apps toggle for troubleshooting new wallets)
+                // 4. Debug Dialog
                 if (showDebugDialog) {
                     var logs by remember { mutableStateOf(NotificationDebugLog.getAll(this@MainActivity)) }
                     var logAll by remember {
@@ -504,7 +574,7 @@ class MainActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Log ALL apps (for testing)", style = MaterialTheme.typography.bodySmall)
+                                    Text("Log ALL apps (excl. SMS)", style = MaterialTheme.typography.bodySmall)
                                     Switch(
                                         checked = logAll,
                                         onCheckedChange = {
