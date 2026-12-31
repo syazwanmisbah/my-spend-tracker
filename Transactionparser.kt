@@ -25,7 +25,11 @@ object TransactionParser {
         rxOpts
     )
     private val maePaidVariant = Regex(
-        """(?:M2U:\s*)?(?:You(?:'ve|’ve|\s+have)\s+(?:successfully\s+|just\s+)?paid|Payment\s+(?:made\s+)?(?:of\s+)?)\s*(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)(?:\.?\s*REF:.*|\s+on\s+\d.*|\s+is\s+successful.*|$)""",
+        """(?:M2U:\s*)?(?:You(?:'ve|’ve|\s+have)\s+(?:successfully\s+|just\s+)?paid|Payment\s+made(?:\s+of)?)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)(?:\.?\s*REF:.*|\s+on\s+\d.*|\s+is\s+successful.*|$)""",
+        rxOpts
+    )
+    private val maePaymentSuccessful = Regex(
+        """(?:M2U:\s*)?Payment\s+of\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)\s+(?:is|was)\s+successful\b.*""",
         rxOpts
     )
     private val maeTransferVariant = Regex(
@@ -39,24 +43,25 @@ object TransactionParser {
         RegexOption.IGNORE_CASE
     )
     private val spayAmountFirst = Regex(
-        """^(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)(?:\s*[-•at/to]+\s*(.+))?$""",
+        """^(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)(?:\s+(?:[-•/]+|at\b|to\b)\s*(.+))?$""",
         RegexOption.IGNORE_CASE
     )
     private val spaySentence = Regex(
-        """(?:paid|spent|payment\s+of)\s+(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)(?:\.\s*|$)""",
+        """(?:paid|spent|payment\s+of)\s+(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)(?:\.\s+(?:Tap|View|Thank|Check)\b|$)""",
         rxOpts
     )
 
+    // Terminators preserve internal dots in shop names such as "MR. D.I.Y. SDN. BHD."
     private val shopeePaidTo = Regex(
-        """(?:You(?:'ve|’ve|\s+have)?\s+(?:successfully\s+|just\s+)?paid|Anda\s+telah\s+membayar)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\.|!|\s+via\b|\s+using\b|\s+with\b|\s+on\s+\d|\s+You\s+earned|\s+REF:|$)""",
+        """(?:You(?:'ve|’ve|\s+have)?\s+(?:successfully\s+|just\s+)?paid|Anda\s+telah\s+membayar)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\.?\s+(?:via|using|with)\b|\s+on\s+\d|\.\s+(?:You\b|Tap\b|View\b|Check\b|Thank\b|Order\b|Transaction\b|Sila\b|Terima\b)|\.?\s*REF:|!|$)""",
         rxOpts
     )
     private val shopeePaymentOf = Regex(
-        """(?:Successful\s+payment|Your\s+payment|Payment|Bayaran)\s+(?:sebanyak\s+|of\s+)(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\s+is\s+successful|\s+was\s+successful|\s+has\s+been\s+completed|\s+telah\s+berjaya|\.|!|\s+REF:|$)""",
+        """(?:Successful\s+payment|Your\s+payment|Payment|Bayaran)\s+(?:sebanyak\s+|of\s+)(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\s+is\s+successful|\s+was\s+successful|\s+has\s+been\s+completed|\s+telah\s+berjaya|\.\s+(?:You\b|Tap\b|View\b|Check\b|Thank\b)|\.?\s*REF:|!|$)""",
         rxOpts
     )
     private val shopeeDeducted = Regex(
-        """(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:has\s+been\s+paid|was\s+paid|paid|was\s+deducted)\s+(?:to|at|for)\s+(.+?)(?:\.|!|\s+on\s+\d|$)""",
+        """(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:has\s+been\s+paid|was\s+paid|paid|was\s+deducted)\s+(?:to|at|for)\s+(.+?)(?:\s+on\s+\d|\.\s+(?:You\b|Tap\b|View\b|Check\b|Thank\b)|\.?\s*REF:|!|$)""",
         rxOpts
     )
 
@@ -115,6 +120,36 @@ object TransactionParser {
         RegexOption.IGNORE_CASE
     )
 
+    private fun isMaeNonExpense(title: String, text: String): Boolean {
+        val combined = "$title $text"
+        return combined.contains("Secure2u", true) ||
+            combined.contains("approve", true) ||
+            combined.contains("authoris", true) ||
+            combined.contains("authoriz", true) ||
+            combined.contains("pending", true) ||
+            combined.contains("cooling-off", true) ||
+            combined.contains("OTP", true) ||
+            combined.contains("TAC", true) ||
+            combined.contains("unsuccessful", true) ||
+            combined.contains("failed", true) ||
+            combined.contains("declined", true) ||
+            combined.contains("rejected", true) ||
+            combined.contains("cancelled", true) ||
+            combined.contains("canceled", true) ||
+            combined.contains("reversed", true) ||
+            combined.contains("refund", true) ||
+            combined.contains("insufficient", true) ||
+            combined.contains("topped up", true) ||
+            combined.contains("received", true) ||
+            combined.contains("credited", true) ||
+            combined.contains("to you", true) ||
+            combined.contains("rewards are back", true) ||
+            combined.contains("min spend", true) ||
+            combined.contains("min. spend", true) ||
+            combined.contains("cashback", true) ||
+            combined.contains("voucher", true)
+    }
+
     private fun isSpayPromo(title: String, text: String): Boolean {
         val combined = "$title $text"
         return combined.contains("Activate", true) ||
@@ -129,6 +164,9 @@ object TransactionParser {
             combined.contains("added to Samsung", true) ||
             combined.contains("linked", true) ||
             combined.contains("verification", true) ||
+            combined.contains("expired", true) ||
+            combined.contains("failed", true) ||
+            combined.contains("declined", true) ||
             combined.contains("OTP", true)
     }
 
@@ -141,23 +179,19 @@ object TransactionParser {
         if (pkg == "com.samsung.android.spay" || pkg == "com.samsung.android.spayfw") {
             if (cleanText.isBlank() || isSpayPromo(title, cleanText)) return null
 
+            // Require an actual payment-completion phrase so generic wallet alerts don't pop up
             val hasCompletionPhrase = combined.contains("Payment completed", true) ||
                 combined.contains("Payment complete", true) ||
                 combined.contains("Payment successful", true) ||
                 combined.contains("Payment made", true) ||
                 combined.contains("Transaction completed", true) ||
                 combined.contains("Transaction successful", true) ||
-                combined.contains("QR payment", true) ||
-                combined.contains("Tap for details", true) ||
-                combined.contains("Tap to view", true) ||
-                combined.contains("Berjaya", true)
+                combined.contains("QR payment completed", true) ||
+                combined.contains("QR payment successful", true) ||
+                combined.contains("Bayaran berjaya", true) ||
+                combined.contains("Pembayaran berjaya", true)
 
-            val hasWalletTitle = title.contains("ShopeePay", true) ||
-                title.contains("Shopee", true) ||
-                title.equals("Maybank", true) ||
-                title.contains("MAE", true)
-
-            if (!hasCompletionPhrase && !hasWalletTitle) return null
+            if (!hasCompletionPhrase) return null
 
             return when {
                 combined.contains("Shopee", true) -> "ShopeePay QR"
@@ -205,12 +239,7 @@ object TransactionParser {
 
         return when (pkg) {
             "com.maybank2u.life", "my.com.maybank2u" -> {
-                if (cleanText.contains("topped up", true) ||
-                    cleanText.contains("received", true) ||
-                    cleanText.contains("credited", true) ||
-                    cleanText.contains("to you", true) ||
-                    title.contains("rewards are back", true)
-                ) return null
+                if (isMaeNonExpense(title, cleanText)) return null
 
                 maeCard.find(cleanText)?.let {
                     return make(it.groupValues[1], it.groupValues[2], "Maybank Card", pkg, timestamp)
@@ -221,21 +250,30 @@ object TransactionParser {
                 maePaidVariant.find(cleanText)?.let {
                     return make(it.groupValues[1], it.groupValues[2], "MAE Scan & Pay", pkg, timestamp)
                 }
+                maePaymentSuccessful.find(cleanText)?.let {
+                    return make(it.groupValues[1], it.groupValues[2], "MAE Scan & Pay", pkg, timestamp)
+                }
                 maeTransferVariant.find(cleanText)?.let {
                     val recipient = it.groupValues[2]
                     if (recipient.contains("Touch n Go", true)) return null
                     return make(it.groupValues[1], recipient, "MAE QR / Transfer", pkg, timestamp)
                 }
 
-                val isPaymentAlert = title.contains("Scan", true) ||
+                val hasPaymentContext = title.contains("Scan", true) ||
                     title.contains("QR", true) ||
                     title.contains("Payment", true) ||
+                    title.contains("Transaction", true)
+                val hasCompletedVerb = cleanText.contains("successful", true) ||
                     cleanText.contains("payment made", true) ||
-                    cleanText.contains("successful payment", true)
-                if (isPaymentAlert) {
+                    cleanText.contains("just spent", true) ||
+                    cleanText.contains("paid", true) ||
+                    cleanText.contains("REF:", true)
+                if (hasPaymentContext && hasCompletedVerb) {
                     anyRmAmount.find(cleanText)?.let { amtMatch ->
-                        val fallbackShop = Regex("""\b(?:to|at)\s+(.+?)(?:\.?\s*REF:|\.\s|$)""", RegexOption.IGNORE_CASE)
-                            .find(cleanText)?.groupValues?.get(1) ?: "MAE QR Payment"
+                        val fallbackShop = Regex(
+                            """\b(?:to|at)\s+(.+?)(?:\.?\s*REF:|\.\s+(?:View|Tap|Not\s+you)\b|$)""",
+                            RegexOption.IGNORE_CASE
+                        ).find(cleanText)?.groupValues?.get(1) ?: "MAE QR Payment"
                         return make(amtMatch.groupValues[1], fallbackShop, "MAE Scan & Pay", pkg, timestamp)
                     }
                 }
@@ -277,6 +315,7 @@ object TransactionParser {
                     combined.contains("to you", true) ||
                     combined.contains("unpaid", true) ||
                     combined.contains("payment failed", true) ||
+                    combined.contains("declined", true) ||
                     combined.contains("bill is due", true)
                 if (isNonExpense) return null
 
@@ -305,8 +344,10 @@ object TransactionParser {
                     combined.contains("claim", true)
                 if (explicitPayTitle && !hasPromoSpam) {
                     anyRmAmount.find(cleanText)?.let { amtMatch ->
-                        val shop = Regex("""\b(?:to|at|for|kepada)\s+(.+?)(?:\.|\s+on\s+\d|$)""", RegexOption.IGNORE_CASE)
-                            .find(cleanText)?.groupValues?.get(1) ?: "ShopeePay Payment"
+                        val shop = Regex(
+                            """\b(?:to|at|for|kepada)\s+(.+?)(?:\.\s+(?:You\b|Tap\b|View\b|Check\b|Thank\b)|\.?\s*REF:|\s+on\s+\d|$)""",
+                            RegexOption.IGNORE_CASE
+                        ).find(cleanText)?.groupValues?.get(1) ?: "ShopeePay Payment"
                         return make(amtMatch.groupValues[1], shop, "ShopeePay", pkg, timestamp)
                     }
                 }
