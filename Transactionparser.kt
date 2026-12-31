@@ -5,6 +5,9 @@ object TransactionParser {
         "com.maybank2u.life",
         "my.com.maybank2u",
         "com.samsung.android.spay",
+        "com.samsung.android.spayfw",
+        "com.shopee.my",
+        "com.shopeepay.my",
         "my.com.tngdigital.ewallet",
         "com.cimb.cimbocto",
         "com.justgodigital",
@@ -13,7 +16,7 @@ object TransactionParser {
 
     private val rxOpts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 
-    // Maybank / MAE patterns (SnappySpend log + live Scan & Pay / hawker DuitNow QR variants)
+    // Maybank / MAE
     private val maeCard = Regex(
         """You(?:'ve|’ve|\s+have)\s+(?:just\s+)?spent\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+at\s+(.+?)(?:\s+with\s+your\b.*|$)""",
         rxOpts
@@ -32,10 +35,35 @@ object TransactionParser {
     )
     private val anyRmAmount = Regex("""(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
 
-    // Samsung Wallet NFC card taps
-    private val spayCard = Regex("""^(.+?)\s+MYR\s*([\d,]+(?:\.\d{1,2})?)$""", RegexOption.IGNORE_CASE)
+    // Samsung Wallet (NFC cards + QR notifications that include RM/MYR)
+    private val spayMerchantFirst = Regex(
+        """^(.+?)\s+(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val spayAmountFirst = Regex(
+        """^(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)(?:\s*[-•at/to]+\s*(.+))?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val spaySentence = Regex(
+        """(?:paid|spent|payment\s+of)\s+(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)(?:\.\s*|$)""",
+        rxOpts
+    )
 
-    // Touch 'n Go eWallet
+    // Shopee & ShopeePay (Malaysia)
+    private val shopeePaidTo = Regex(
+        """(?:You(?:'ve|’ve|\s+have)?\s+(?:successfully\s+|just\s+)?paid|Anda\s+telah\s+membayar)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\.|!|\s+via\b|\s+using\b|\s+with\b|\s+on\s+\d|\s+You\s+earned|\s+REF:|$)""",
+        rxOpts
+    )
+    private val shopeePaymentOf = Regex(
+        """(?:Successful\s+payment|Your\s+payment|Payment|Bayaran)\s+(?:sebanyak\s+|of\s+)(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\s+is\s+successful|\s+was\s+successful|\s+has\s+been\s+completed|\s+telah\s+berjaya|\.|!|\s+REF:|$)""",
+        rxOpts
+    )
+    private val shopeeDeducted = Regex(
+        """(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:has\s+been\s+paid|was\s+paid|paid|was\s+deducted)\s+(?:to|at|for)\s+(.+?)(?:\.|!|\s+on\s+\d|$)""",
+        rxOpts
+    )
+
+    // Touch 'n Go eWallet, JustGo, CIMB, SMS
     private val tngToll = Regex(
         """(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+was\s+deducted\s+via\s+RFID(?:\s+for\s+toll\s+payment)?""",
         rxOpts
@@ -44,14 +72,10 @@ object TransactionParser {
         """(?:payment\s+of|paid)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+?)(?:\s+on\s+\d.*|\.?\s*REF:.*|$)""",
         rxOpts
     )
-
-    // JustGo ANPR Toll
     private val justGoToll = Regex(
         """(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+charged\s+at\s+(.+?)\s+on\s+\d{1,2}[-/\s]""",
         rxOpts
     )
-
-    // CIMB OCTO
     private val cimbQr = Regex(
         """Successful\s+DuitNow\s+QR\s+for\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+to\s+(.+?)\s+on\s+\d{1,2}[-/\s]""",
         rxOpts
@@ -60,23 +84,104 @@ object TransactionParser {
         """DuitNow\s+to\s+Acct\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+to\s+(.+?)\s+on\s+\d{1,2}[-/\s]""",
         rxOpts
     )
-
-    // Google Messages RM0 bill receipts (e.g. Unifi)
     private val smsBill = Regex(
         """RM0(?:\.00)?\s+([A-Za-z0-9]+):\s+Thank\s+you\s+for\s+your\s+payment\s+of\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)""",
         rxOpts
     )
 
-    fun isBlindSamsungQr(pkg: String, text: String): Boolean {
-        return pkg == "com.samsung.android.spay" &&
-            text.contains("Payment completed", ignoreCase = true) &&
-            !text.contains("MYR", ignoreCase = true)
+    private fun isSpayPromo(title: String, text: String): Boolean {
+        val combined = "$title$text"
+        return combined.contains("Activate", true) ||
+            combined.contains("Convenient", true) ||
+            combined.contains("Promo", true) ||
+            combined.contains("Earn up to", true) ||
+            combined.contains("Cashback", true) ||
+            combined.contains("Reward", true) ||
+            combined.contains("Voucher", true) ||
+            combined.contains("Discount", true) ||
+            combined.contains("Spin", true) ||
+            combined.contains("added to Samsung", true) ||
+            combined.contains("linked", true) ||
+            combined.contains("verification", true) ||
+            combined.contains("OTP", true)
+    }
+
+    /**
+     * Detects blind QR payment notifications (where Samsung Wallet or ShopeePay hides the RM amount)
+     * and returns the wallet label ("ShopeePay QR", "Maybank QR", or "Samsung Wallet QR").
+     */
+    fun detectBlindQrProvider(pkg: String, title: String, text: String): String? {
+        val cleanText = text.replace("\n", " ").trim()
+        val combined = "$title$cleanText"
+
+        if (anyRmAmount.containsMatchIn(combined)) return null
+
+        if (pkg == "com.samsung.android.spay" || pkg == "com.samsung.android.spayfw") {
+            if (cleanText.isBlank() || isSpayPromo(title, cleanText)) return null
+
+            val hasCompletionPhrase = combined.contains("Payment completed", true) ||
+                combined.contains("Payment complete", true) ||
+                combined.contains("Payment successful", true) ||
+                combined.contains("Payment made", true) ||
+                combined.contains("Transaction completed", true) ||
+                combined.contains("Transaction successful", true) ||
+                combined.contains("QR payment", true) ||
+                combined.contains("Tap for details", true) ||
+                combined.contains("Tap to view", true) ||
+                combined.contains("Berjaya", true)
+
+            val hasWalletTitle = title.contains("ShopeePay", true) ||
+                title.contains("Shopee", true) ||
+                title.equals("Maybank", true) ||
+                title.contains("MAE", true)
+
+            if (!hasCompletionPhrase && !hasWalletTitle) return null
+
+            return when {
+                combined.contains("Shopee", true) -> "ShopeePay QR"
+                combined.contains("Maybank", true) || combined.contains("MAE", true) -> "Maybank QR"
+                else -> "Samsung Wallet QR"
+            }
+        }
+
+        if (pkg == "com.shopeepay.my" || pkg == "com.shopee.my") {
+            val isBlindPaymentTitle = title.equals("Payment Successful", true) ||
+                title.equals("Bayaran Berjaya", true) ||
+                title.equals("ShopeePay Payment", true)
+            val looksCompleted = cleanText.contains("payment", true) &&
+                (cleanText.contains("successful", true) || cleanText.contains("completed", true)) &&
+                !cleanText.contains("voucher", true) &&
+                !cleanText.contains("coin", true)
+            if (isBlindPaymentTitle && looksCompleted) {
+                return "ShopeePay QR"
+            }
+        }
+
+        return null
+    }
+
+    fun suggestCategory(merchant: String, source: String): String {
+        val m = "$merchant$source".lowercase(Locale.US)
+        return when {
+            listOf("toll", "rfid", "anpr", "justgo", "shell", "petronas", "petron", "caltex", "bhp", "grab", "rapidkl", "parking")
+                .any { m.contains(it) } -> "Transport"
+            listOf("unifi", "bill", "tnb", "air selangor", "syabas", "maxis", "celcom", "digi", "umobile", "u mobile", "astro", "tm ", "indah water")
+                .any { m.contains(it) } -> "Bills"
+            listOf("lotus", "jaya grocer", "village grocer", "99 speedmart", "speedmart", "kk super", "econsave", "mydin", "giant", "aeon big", "nsk")
+                .any { m.contains(it) } -> "Groceries"
+            listOf("familymart", "coffee", "kopi", "cafe", "mamak", "nasi", "restoran", "restaurant", "bistro", "kfc", "mcdonald", "tealive", "mixue", "zus", "gigi", "starbucks", "bakery", "7-eleven", "cu ", "food", "makan", "ayam", "burger", "pizza", "sushi")
+                .any { m.contains(it) } -> "Food"
+            listOf("shopee marketplace", "lazada", "parkson", "guardian", "watsons", "diy", "uniqlo", "padini", "daiso", "aeon", "mall")
+                .any { m.contains(it) } -> "Shopping"
+            else -> "Other"
+        }
     }
 
     fun parse(pkg: String, title: String, text: String, timestamp: Long): Expense? {
         if (pkg !in allowedPackages || text.isBlank()) return null
 
         val cleanText = text.replace("\n", " ").replace(Regex("""\s+"""), " ").trim()
+        val combined = "$title$cleanText"
 
         return when (pkg) {
             "com.maybank2u.life", "my.com.maybank2u" -> {
@@ -102,7 +207,6 @@ object TransactionParser {
                     return make(it.groupValues[1], recipient, "MAE QR / Transfer", pkg, timestamp)
                 }
 
-                // Fallback if MAE changes Scan & Pay / Payment made phrasing
                 val isPaymentAlert = title.contains("Scan", true) ||
                     title.contains("QR", true) ||
                     title.contains("Payment", true) ||
@@ -118,14 +222,77 @@ object TransactionParser {
                 null
             }
 
-            "com.samsung.android.spay" -> {
-                if (title.contains("Promo", true) ||
-                    title.contains("Convenient", true) ||
-                    cleanText.contains("Tap for details", true)
-                ) return null
-                spayCard.find(cleanText)?.let {
-                    make(it.groupValues[2], it.groupValues[1], "Samsung Pay ($title)", pkg, timestamp)
+            "com.samsung.android.spay", "com.samsung.android.spayfw" -> {
+                if (isSpayPromo(title, cleanText)) return null
+                val stripped = cleanText
+                    .replace(Regex("""\.?\s*Tap\s+(?:for|to\s+view)\s+details\.?""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                val walletSource = if (combined.contains("Shopee", true)) {
+                    "Samsung Pay (ShopeePay)"
+                } else {
+                    "Samsung Pay ($title)"
                 }
+
+                spaySentence.find(stripped)?.let {
+                    return make(it.groupValues[1], it.groupValues[2], walletSource, pkg, timestamp)
+                }
+                spayMerchantFirst.find(stripped)?.let {
+                    val merch = it.groupValues[1].replace("Payment completed", "", ignoreCase = true).trim()
+                    return make(it.groupValues[2], merch.ifBlank { title.ifBlank { "Samsung Wallet" } }, walletSource, pkg, timestamp)
+                }
+                spayAmountFirst.find(stripped)?.let {
+                    val merch = it.groupValues[2].ifBlank { title.ifBlank { "Samsung Wallet QR" } }
+                    return make(it.groupValues[1], merch, walletSource, pkg, timestamp)
+                }
+                null
+            }
+
+            "com.shopee.my", "com.shopeepay.my" -> {
+                // Ignore top-ups, refunds, incoming transfers, unpaid reminders, and promos
+                val isNonExpense = combined.contains("topped up", true) ||
+                    combined.contains("top-up successful", true) ||
+                    combined.contains("top up successful", true) ||
+                    combined.contains("reload", true) ||
+                    combined.contains("refund", true) ||
+                    combined.contains("received RM", true) ||
+                    combined.contains("to you", true) ||
+                    combined.contains("unpaid", true) ||
+                    combined.contains("payment failed", true) ||
+                    combined.contains("bill is due", true)
+                if (isNonExpense) return null
+
+                shopeePaidTo.find(cleanText)?.let {
+                    return make(it.groupValues[1], it.groupValues[2], "ShopeePay", pkg, timestamp)
+                }
+                shopeePaymentOf.find(cleanText)?.let {
+                    return make(it.groupValues[1], it.groupValues[2], "ShopeePay", pkg, timestamp)
+                }
+                shopeeDeducted.find(cleanText)?.let {
+                    return make(it.groupValues[1], it.groupValues[2], "ShopeePay", pkg, timestamp)
+                }
+
+                // Fallback only when title explicitly confirms a completed payment and text isn't an ad
+                val explicitPayTitle = title.equals("Payment Successful", true) ||
+                    title.equals("Bayaran Berjaya", true) ||
+                    title.equals("ShopeePay Payment", true)
+                val hasPromoSpam = combined.contains("voucher", true) ||
+                    combined.contains("free shipping", true) ||
+                    combined.contains("discount", true) ||
+                    combined.contains("% off", true) ||
+                    combined.contains("earn up to", true) ||
+                    combined.contains("save up to", true) ||
+                    combined.contains("min. spend", true) ||
+                    combined.contains("min spend", true) ||
+                    combined.contains("spin", true) ||
+                    combined.contains("claim", true)
+                if (explicitPayTitle && !hasPromoSpam) {
+                    anyRmAmount.find(cleanText)?.let { amtMatch ->
+                        val shop = Regex("""\b(?:to|at|for|kepada)\s+(.+?)(?:\.|\s+on\s+\d|$)""", RegexOption.IGNORE_CASE)
+                            .find(cleanText)?.groupValues?.get(1) ?: "ShopeePay Payment"
+                        return make(amtMatch.groupValues[1], shop, "ShopeePay", pkg, timestamp)
+                    }
+                }
+                null
             }
 
             "my.com.tngdigital.ewallet" -> {
@@ -146,41 +313,4 @@ object TransactionParser {
                 null
             }
 
-            "com.justgodigital" -> {
-                justGoToll.find(cleanText)?.let {
-                    make(it.groupValues[1], "ANPR Toll (${it.groupValues[2]})", "JustGo", pkg, timestamp)
-                }
-            }
-
-            "com.cimb.cimbocto" -> {
-                cimbQr.find(cleanText)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], "CIMB OCTO QR", pkg, timestamp)
-                }
-                cimbAcct.find(cleanText)?.let {
-                    val recipient = it.groupValues[2]
-                    if (recipient.contains("Touch n Go", true)) return null
-                    return make(it.groupValues[1], recipient, "CIMB OCTO Transfer", pkg, timestamp)
-                }
-                null
-            }
-
-            "com.google.android.apps.messaging" -> {
-                smsBill.find(cleanText)?.let {
-                    make(it.groupValues[2], "${it.groupValues[1]} Bill", "SMS Receipt", pkg, timestamp)
-                }
-            }
-
-            else -> null
-        }
-    }
-
-    private fun make(raw: String, merchant: String, source: String, pkg: String, ts: Long): Expense? {
-        val amount = raw.replace(",", "").toDoubleOrNull() ?: return null
-        val cleanMerchant = merchant
-            .replace(Regex("""\*+"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim(' ', '.', '-', ':')
-            .ifBlank { source }
-        return Expense(amount = amount, merchant = cleanMerchant, source = source, pkg = pkg, timestamp = ts)
-    }
-}
+            "com
