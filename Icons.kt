@@ -1,5 +1,10 @@
 package com.personal.spendtracker
 
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -9,6 +14,12 @@ import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+
+data class CategoryIconOption(
+    val key: String,
+    val label: String,
+    val icon: ImageVector
+)
 
 object SpendIcons {
 
@@ -62,6 +73,7 @@ object SpendIcons {
         close()
     }
 
+    // Core UI Icons
     val Eye: ImageVector = buildIcon("Eye") {
         stroke {
             moveTo(2f, 12f)
@@ -126,6 +138,22 @@ object SpendIcons {
             moveTo(5f, 12.5f)
             lineTo(9.8f, 17.2f)
             lineTo(19f, 7.5f)
+        }
+    }
+
+    val Star: ImageVector = buildIcon("Star") {
+        stroke {
+            moveTo(12f, 3.5f)
+            lineTo(14.6f, 8.8f)
+            lineTo(20.5f, 9.6f)
+            lineTo(16.2f, 13.8f)
+            lineTo(17.2f, 19.6f)
+            lineTo(12f, 16.9f)
+            lineTo(6.8f, 19.6f)
+            lineTo(7.8f, 13.8f)
+            lineTo(3.5f, 9.6f)
+            lineTo(9.4f, 8.8f)
+            close()
         }
     }
 
@@ -396,6 +424,7 @@ object SpendIcons {
         }
     }
 
+    // 18 Selectable Category Icons
     val Food: ImageVector = buildIcon("Food") {
         stroke {
             moveTo(7f, 4f)
@@ -417,30 +446,23 @@ object SpendIcons {
         }
     }
 
-    val Transport: ImageVector = buildIcon("Transport") {
+    val Coffee: ImageVector = buildIcon("Coffee") {
         stroke {
-            moveTo(5f, 11f)
-            lineTo(7f, 6f)
-            lineTo(17f, 6f)
-            lineTo(19f, 11f)
-            roundedRectPath(3.5f, 11f, 20.5f, 17f, 2f)
-            moveTo(6f, 17f)
-            lineTo(6f, 19.5f)
-            moveTo(18f, 17f)
-            lineTo(18f, 19.5f)
-            circlePath(7.5f, 14f, 1f)
-            circlePath(16.5f, 14f, 1f)
-        }
-    }
-
-    val Shopping: ImageVector = buildIcon("Shopping") {
-        stroke {
-            roundedRectPath(4.5f, 8f, 19.5f, 20f, 2.2f)
-            moveTo(8.5f, 8f)
-            lineTo(8.5f, 6.5f)
-            quadTo(8.5f, 3.5f, 12f, 3.5f)
-            quadTo(15.5f, 3.5f, 15.5f, 6.5f)
-            lineTo(15.5f, 8f)
+            moveTo(4.5f, 9f)
+            lineTo(16.5f, 9f)
+            lineTo(15.5f, 16f)
+            quadTo(15.2f, 19f, 10.5f, 19f)
+            quadTo(5.8f, 19f, 5.5f, 16f)
+            close()
+            moveTo(16.5f, 10.5f)
+            lineTo(18.5f, 10.5f)
+            quadTo(20.5f, 10.5f, 20.5f, 12.8f)
+            quadTo(20.5f, 15f, 18.2f, 15f)
+            lineTo(15.8f, 15f)
+            moveTo(8f, 4.5f)
+            lineTo(8f, 6.5f)
+            moveTo(12.5f, 4.5f)
+            lineTo(12.5f, 6.5f)
         }
     }
 
@@ -457,6 +479,55 @@ object SpendIcons {
         }
     }
 
+    val Shopping: ImageVector = buildIcon("Shopping") {
+        stroke {
+            roundedRectPath(4.5f, 8f, 19.5f, 20f, 2.2f)
+            moveTo(8.5f, 8f)
+            lineTo(8.5f, 6.5f)
+            quadTo(8.5f, 3.5f, 12f, 3.5f)
+            quadTo(15.5f, 3.5f, 15.5f, 6.5f)
+            lineTo(15.5f, 8f)
+        }
+    }
+
+    val Transport: ImageVector = buildIcon("Transport") {
+        stroke {
+            moveTo(5f, 11f)
+            lineTo(7f, 6f)
+            lineTo(17f, 6f)
+            lineTo(19f, 11f)
+            roundedRectPath(3.5f, 11f, 20.5f, 17f, 2f)
+            moveTo(6f, 17f)
+            lineTo(6f, 19.5f)
+            moveTo(18f, 17f)
+            lineTo(18f, 19.5f)
+            circlePath(7.5f, 14f, 1f)
+            circlePath(16.5f, 14f, 1f)
+        }
+    }
+
+    val Plane: ImageVector = buildIcon("Plane") {
+        stroke {
+            moveTo(12f, 3.5f)
+            lineTo(13.5f, 9.5f)
+            lineTo(20.5f, 13f)
+            lineTo(20.5f, 15f)
+            lineTo(13.5f, 13f)
+            lineTo(13.5f, 18f)
+            lineTo(16.5f, 20f)
+            lineTo(16.5f, 21f)
+            lineTo(12f, 19.8f)
+            lineTo(7.5f, 21f)
+            lineTo(7.5f, 20f)
+            lineTo(10.5f, 18f)
+            lineTo(10.5f, 13f)
+            lineTo(3.5f, 15f)
+            lineTo(3.5f, 13f)
+            lineTo(10.5f, 9.5f)
+            close()
+        }
+    }
+
     val Bills: ImageVector = buildIcon("Bills") {
         stroke {
             moveTo(13f, 3f)
@@ -466,6 +537,22 @@ object SpendIcons {
             lineTo(18.5f, 10.5f)
             lineTo(12f, 10.5f)
             close()
+        }
+    }
+
+    val Home: ImageVector = buildIcon("Home") {
+        stroke {
+            moveTo(3.5f, 11f)
+            lineTo(12f, 4f)
+            lineTo(20.5f, 11f)
+            moveTo(5.5f, 9.5f)
+            lineTo(5.5f, 20f)
+            lineTo(18.5f, 20f)
+            lineTo(18.5f, 9.5f)
+            moveTo(10f, 20f)
+            lineTo(10f, 14.5f)
+            lineTo(14f, 14.5f)
+            lineTo(14f, 20f)
         }
     }
 
@@ -495,6 +582,105 @@ object SpendIcons {
         }
     }
 
+    val Fitness: ImageVector = buildIcon("Fitness") {
+        stroke {
+            moveTo(3.5f, 9.5f)
+            lineTo(3.5f, 14.5f)
+            moveTo(6.5f, 7.5f)
+            lineTo(6.5f, 16.5f)
+            moveTo(6.5f, 12f)
+            lineTo(17.5f, 12f)
+            moveTo(17.5f, 7.5f)
+            lineTo(17.5f, 16.5f)
+            moveTo(20.5f, 9.5f)
+            lineTo(20.5f, 14.5f)
+        }
+    }
+
+    val Education: ImageVector = buildIcon("Education") {
+        stroke {
+            moveTo(12f, 5f)
+            lineTo(3f, 9.5f)
+            lineTo(12f, 14f)
+            lineTo(21f, 9.5f)
+            close()
+            moveTo(6.5f, 11.5f)
+            lineTo(6.5f, 16.8f)
+            quadTo(12f, 20f, 17.5f, 16.8f)
+            lineTo(17.5f, 11.5f)
+            moveTo(21f, 9.5f)
+            lineTo(21f, 15.5f)
+        }
+    }
+
+    val Gift: ImageVector = buildIcon("Gift") {
+        stroke {
+            roundedRectPath(3.5f, 8.5f, 20.5f, 12f, 1.2f)
+            moveTo(5f, 12f)
+            lineTo(5f, 20f)
+            lineTo(19f, 20f)
+            lineTo(19f, 12f)
+            moveTo(12f, 8.5f)
+            lineTo(12f, 20f)
+            moveTo(12f, 8.5f)
+            quadTo(7.5f, 8.5f, 7.5f, 5.8f)
+            quadTo(7.5f, 3.8f, 10f, 4.5f)
+            quadTo(12f, 5.2f, 12f, 8.5f)
+            quadTo(12f, 5.2f, 14f, 4.5f)
+            quadTo(16.5f, 3.8f, 16.5f, 5.8f)
+            quadTo(16.5f, 8.5f, 12f, 8.5f)
+        }
+    }
+
+    val Briefcase: ImageVector = buildIcon("Briefcase") {
+        stroke {
+            roundedRectPath(3.5f, 7.5f, 20.5f, 19.5f, 2.2f)
+            moveTo(9f, 7.5f)
+            lineTo(9f, 5.5f)
+            quadTo(9f, 4f, 10.5f, 4f)
+            lineTo(13.5f, 4f)
+            quadTo(15f, 4f, 15f, 5.5f)
+            lineTo(15f, 7.5f)
+            moveTo(3.5f, 13f)
+            lineTo(20.5f, 13f)
+        }
+    }
+
+    val Electronics: ImageVector = buildIcon("Electronics") {
+        stroke {
+            roundedRectPath(6.5f, 3.5f, 17.5f, 20.5f, 2.2f)
+            moveTo(10.5f, 6.2f)
+            lineTo(13.5f, 6.2f)
+            circlePath(12f, 17.5f, 0.9f)
+        }
+    }
+
+    val Pets: ImageVector = buildIcon("Pets") {
+        stroke {
+            circlePath(6.5f, 9.5f, 1.6f)
+            circlePath(10f, 6.5f, 1.6f)
+            circlePath(14f, 6.5f, 1.6f)
+            circlePath(17.5f, 9.5f, 1.6f)
+            moveTo(8f, 15.5f)
+            quadTo(8f, 12f, 12f, 12f)
+            quadTo(16f, 12f, 16f, 15.5f)
+            quadTo(16f, 19f, 12f, 19f)
+            quadTo(8f, 19f, 8f, 15.5f)
+            close()
+        }
+    }
+
+    val Sparkles: ImageVector = buildIcon("Sparkles") {
+        stroke {
+            moveTo(12f, 3.5f)
+            quadTo(12.5f, 11.5f, 20.5f, 12f)
+            quadTo(12.5f, 12.5f, 12f, 20.5f)
+            quadTo(11.5f, 12.5f, 3.5f, 12f)
+            quadTo(11.5f, 11.5f, 12f, 3.5f)
+            close()
+        }
+    }
+
     val Tag: ImageVector = buildIcon("Tag") {
         stroke {
             moveTo(3.5f, 12f)
@@ -507,19 +693,100 @@ object SpendIcons {
         }
     }
 
-    fun forCategory(categoryName: String, isIncome: Boolean = false): ImageVector {
-        if (isIncome) return TrendUp
-        return when (categoryName.trim().lowercase(Locale.US)) {
-            "all" -> Grid
-            "food", "coffee", "dining" -> Food
-            "transport", "fuel", "toll", "travel" -> Transport
-            "shopping", "clothes" -> Shopping
-            "groceries", "mart", "supermarket" -> Groceries
-            "bills", "utilities", "telco" -> Bills
-            "entertainment", "movies", "games", "subscriptions" -> Entertainment
-            "healthcare", "health", "medical", "pharmacy" -> Healthcare
-            "income", "salary", "bonus", "freelance", "refund" -> TrendUp
-            else -> Tag
+    val CategoryIconOptions: List<CategoryIconOption> = listOf(
+        CategoryIconOption("food", "Dining", Food),
+        CategoryIconOption("coffee", "Coffee", Coffee),
+        CategoryIconOption("groceries", "Groceries", Groceries),
+        CategoryIconOption("shopping", "Shopping", Shopping),
+        CategoryIconOption("transport", "Transport", Transport),
+        CategoryIconOption("plane", "Travel", Plane),
+        CategoryIconOption("bills", "Bills", Bills),
+        CategoryIconOption("home", "Home", Home),
+        CategoryIconOption("entertainment", "Media", Entertainment),
+        CategoryIconOption("healthcare", "Health", Healthcare),
+        CategoryIconOption("fitness", "Fitness", Fitness),
+        CategoryIconOption("education", "Education", Education),
+        CategoryIconOption("gift", "Gifts", Gift),
+        CategoryIconOption("briefcase", "Work", Briefcase),
+        CategoryIconOption("electronics", "Tech", Electronics),
+        CategoryIconOption("pets", "Pets", Pets),
+        CategoryIconOption("sparkles", "Care", Sparkles),
+        CategoryIconOption("tag", "General", Tag)
+    )
+
+    private val optionByKey = CategoryIconOptions.associateBy { it.key.lowercase(Locale.US) }
+
+    @Volatile
+    private var customIconKeyMap: Map<String, String> = emptyMap()
+
+    var iconRevision by mutableStateOf(0L)
+        private set
+
+    fun syncCustomIcons(customMap: Map<String, String>) {
+        if (customIconKeyMap == customMap) return
+        customIconKeyMap = customMap
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            iconRevision = System.currentTimeMillis()
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                iconRevision = System.currentTimeMillis()
+            }
         }
+    }
+
+    fun byKey(iconKey: String): ImageVector? {
+        return optionByKey[iconKey.trim().lowercase(Locale.US)]?.icon
+    }
+
+    fun defaultKeyFor(categoryName: String): String {
+        val key = categoryName.trim().lowercase(Locale.US)
+        customIconKeyMap[key]?.takeIf { it.isNotBlank() }?.let { return it }
+        return when (key) {
+            "food", "dining" -> "food"
+            "coffee", "cafe", "drinks" -> "coffee"
+            "transport", "fuel", "toll" -> "transport"
+            "travel", "flight", "holiday" -> "plane"
+            "shopping", "clothes" -> "shopping"
+            "groceries", "mart", "supermarket" -> "groceries"
+            "bills", "utilities", "telco" -> "bills"
+            "home", "rent", "housing" -> "home"
+            "entertainment", "movies", "games", "subscriptions" -> "entertainment"
+            "healthcare", "health", "medical", "pharmacy" -> "healthcare"
+            "fitness", "gym", "sports" -> "fitness"
+            "education", "books", "study" -> "education"
+            "gift", "gifts", "charity", "family" -> "gift"
+            "work", "business", "office" -> "briefcase"
+            "electronics", "tech", "gadgets" -> "electronics"
+            "pets", "pet" -> "pets"
+            "beauty", "personal care" -> "sparkles"
+            else -> "tag"
+        }
+    }
+
+    fun forCategory(
+        categoryName: String,
+        isIncome: Boolean = false,
+        explicitKey: String = ""
+    ): ImageVector {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = iconRevision
+
+        if (explicitKey.isNotBlank()) {
+            byKey(explicitKey)?.let { return it }
+        }
+
+        val normalized = categoryName.trim().lowercase(Locale.US)
+        if (normalized == "all") return Grid
+
+        customIconKeyMap[normalized]?.let { savedKey ->
+            byKey(savedKey)?.let { return it }
+        }
+
+        if (isIncome) return TrendUp
+        if (normalized in setOf("income", "salary", "bonus", "freelance", "refund")) {
+            return TrendUp
+        }
+
+        return byKey(defaultKeyFor(normalized)) ?: Tag
     }
 }
