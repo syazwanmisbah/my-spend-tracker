@@ -50,7 +50,13 @@ fun DeleteDialog(target: Expense, onDismiss: () -> Unit, onConfirm: () -> Unit) 
 }
 
 @Composable
-fun CategorizeDialog(db: ExpenseDb, target: Expense, categories: List<CategoryItem>, onDismiss: () -> Unit) {
+fun CategorizeDialog(
+    db: ExpenseDb,
+    target: Expense,
+    categories: List<CategoryItem>,
+    onEditDetails: () -> Unit,
+    onDismiss: () -> Unit
+) {
     var quickNewCat by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { onDismiss() },
@@ -113,6 +119,11 @@ fun CategorizeDialog(db: ExpenseDb, target: Expense, categories: List<CategoryIt
         confirmButton = {
             TextButton(onClick = { onDismiss() }) {
                 Text("Close")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onEditDetails) {
+                Text("Edit amount / shop")
             }
         }
     )
@@ -330,6 +341,49 @@ fun DebugDialog(onDismiss: () -> Unit) {
                 }) {
                     Text("Clear")
                 }
+            }
+        }
+    )
+}
+
+@Composable
+fun EditExpenseDialog(db: ExpenseDb, target: Expense, onDismiss: () -> Unit) {
+    var merchant by remember { mutableStateOf(target.merchant) }
+    var amountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", target.amount)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Transaction") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = merchant,
+                    onValueChange = { merchant = it },
+                    label = { Text("Shop name") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount (RM)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val amount = amountText.replace(",", ".").toDoubleOrNull()
+                if (amount != null && amount > 0 && merchant.isNotBlank()) {
+                    db.updateExpense(target.id, amount, merchant.trim())
+                    onDismiss()
+                }
+            }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
             }
         }
     )
