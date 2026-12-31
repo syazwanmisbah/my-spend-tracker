@@ -69,8 +69,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
     fun insertIfNotDuplicate(expense: Expense): Boolean {
         val db = writableDatabase
         if (expense.pkg != "manual") {
-            // Prevents double-logging when Samsung Pay + MAE both fire within 90s for the same tap,
-            // or when the same app re-posts the exact same notification within 5s.
             val cursor = db.rawQuery(
                 """
                 SELECT id FROM expenses
@@ -137,7 +135,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         for (e in getAll()) {
             val safeMerchant = "\"${e.merchant.replace("\"", "\"\"")}\""
             val safeSource = "\"${e.source.replace("\"", "\"\"")}\""
-            sb.append("${sdf.format(Date(e.timestamp))},$safeMerchant,${"%.2f".format(Locale.US, e.amount)},$safeSource\n")
+            val formattedAmt = String.format(Locale.US, "%.2f", e.amount)
+            sb.append("${sdf.format(Date(e.timestamp))},$safeMerchant,$formattedAmt,$safeSource\n")
         }
         return sb.toString()
     }
@@ -162,7 +161,7 @@ object TransactionParser {
     private val cimbQr = Regex("""Successful\s+DuitNow\s+QR\s+for\s+RM\s*([\d,]+(?:\.\d{1,2})?)\s+to\s+(.+?)\s+on\s+""", RegexOption.IGNORE_CASE)
     private val smsBill = Regex("""RM0\s+([A-Za-z0-9]+):\s+Thank\s+you\s+for\s+your\s+payment\s+of\s+RM\s*([\d,]+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
 
-    fun isBlindSamsungQr(pkg: String, title: String, text: String): Boolean {
+    fun isBlindSamsungQr(pkg: String, text: String): Boolean {
         return pkg == "com.samsung.android.spay" &&
             text.contains("Payment completed", ignoreCase = true) &&
             !text.contains("MYR", ignoreCase = true)
@@ -244,11 +243,12 @@ object QrPromptHelper {
 
         val notifId = existingId ?: ((System.currentTimeMillis() % 80000).toInt() + 5000)
         val intent = Intent(context, QrQuickReplyReceiver::class.java).putExtra("notif_id", notifId)
+        val mutableFlag = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             notifId,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
         )
 
         val remoteInput = RemoteInput.Builder(KEY_REPLY)
@@ -292,7 +292,7 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
         val numMatch = Regex("""\d+(?:[.,]\d{1,2})?""").find(reply)
         val amount = numMatch?.value?.replace(",", ".")?.toDoubleOrNull()
 
-        if (amount == null || amount <= 0.0) {
+        if (numMatch == null || amount == null || amount <= 0.0) {
             QrPromptHelper.showPrompt(context, existingId = notifId, retryHint = true)
             return
         }
@@ -315,7 +315,7 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val done = NotificationCompat.Builder(context, QrPromptHelper.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_input_add)
-            .setContentTitle("Saved RM %.2f".format(amount))
+            .setContentTitle(String.format(Locale.US, "Saved RM %.2f", amount))
             .setContentText(merchant)
             .setTimeoutAfter(2500L)
             .build()
@@ -326,16 +326,16 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
 class ExpenseNotificationService : NotificationListenerService() {
     private var lastQrPromptAt = 0L
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName || sbn.isOngoing) return
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn == null || sbn.packageName == packageName || sbn.isOngoing) return
 
-        val extras = sbn.notification.extras
+        val extras = sbn.notification?.extras ?: return
         val title = extras.getString(Notification.EXTRA_TITLE) ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
             ?: ""
 
-        if (TransactionParser.isBlindSamsungQr(sbn.packageName, title, text)) {
+        if (TransactionParser.isBlindSamsungQr(sbn.packageName, text)) {
             val now = System.currentTimeMillis()
             if (now - lastQrPromptAt > 10_000L) {
                 lastQrPromptAt = now
@@ -410,7 +410,7 @@ class MainActivity : ComponentActivity() {
                             .padding(16.dp)
                     ) {
                         Text(
-                            text = "RM %.2f".format(total),
+                            text = String.format(Locale.US, "RM %.2f", total),
                             style = MaterialTheme.typography.headlineLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -497,7 +497,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             Column(horizontalAlignment = Alignment.End) {
                                                 Text(
-                                                    "RM %.2f".format(item.amount),
+                                                    String.format(Locale.US, "RM %.2f", item.amount),
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 TextButton(
