@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -399,6 +401,94 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
     fun deleteById(id: Long) {
         writableDatabase.delete("expenses", "id = ?", arrayOf(id.toString()))
         LiveSync.notifyDbChanged()
+    }
+
+    fun exportBackup(): String {
+        val records = JSONArray()
+        for (e in getAll()) {
+            records.put(
+                JSONObject()
+                    .put("amount", e.amount)
+                    .put("merchant", e.merchant)
+                    .put("source", e.source)
+                    .put("pkg", e.pkg)
+                    .put("timestamp", e.timestamp)
+                    .put("category", e.category)
+            )
+        }
+        val cats = JSONArray()
+        for (c in getCategories()) {
+            cats.put(JSONObject().put("name", c.name).put("pinned", c.pinned))
+        }
+        return JSONObject()
+            .put("app", "my-spend-tracker")
+            .put("version", 1)
+            .put("categories", cats)
+            .put("expenses", records)
+            .toString(2)
+    }
+
+    /** Merges a backup into current data. Returns (added, skipped). Throws if the file is invalid. */
+    fun restoreBackup(json: String): Pair<Int, Int> {
+        val root = JSONObject(json)
+        require(root.getString("app") == "my-spend-tracker" && root.getInt("version") == 1)
+
+        // Read the whole file first, so a bad file changes nothing
+        val catArray = root.getJSONArray("categories")
+        val cats = (0 until catArray.length()).map { i ->
+            val o = catArray.getJSONObject(i)
+            o.getString("name") to o.getBoolean("pinned")
+        }
+        val expenseArray = root.getJSONArray("expenses")
+        val records = (0 until expenseArray.length()).map { i ->
+            val o = expenseArray.getJSONObject(i)
+            Expense(
+                amount = o.getDouble("amount"),
+                merchant = o.getString("merchant"),
+                source = o.getString("source"),
+                pkg = o.getString("pkg"),
+                timestamp = o.getLong("timestamp"),
+                category = o.getString("category")
+            )
+        }
+
+        fun key(e: Expense) = "${e.timestamp}|${Math.round(e.amount * 100)}|${e.merchant}"
+
+        val db = writableDatabase
+        var added = 0
+        var skipped = 0
+        db.beginTransaction()
+        try {
+            for ((name, pinned) in cats) {
+                val saved = ensureCategorySaved(db, name)
+                val cv = ContentValues().apply { put("pinned", if (pinned) 1 else 0) }
+                db.update("categories", cv, "name = ? COLLATE NOCASE", arrayOf(saved))
+            }
+            // Compare only with records that existed before this restore
+            val existing = getAll().map { key(it) }.toSet()
+            for (e in records) {
+                if (key(e) in existing) {
+                    skipped++
+                    continue
+                }
+                // Direct insert: restored records skip bank/QR duplicate matching
+                val cv = ContentValues().apply {
+                    put("amount", e.amount)
+                    put("merchant", e.merchant)
+                    put("source", e.source)
+                    put("pkg", e.pkg)
+                    put("timestamp", e.timestamp)
+                    put("category", ensureCategorySaved(db, e.category))
+                }
+                db.insertOrThrow("expenses", null, cv)
+                added++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        LiveSync.notifyDbChanged()
+        return added to skipped
     }
 
     fun exportCsv(): String {
