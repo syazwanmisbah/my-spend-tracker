@@ -264,21 +264,14 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
+    // Derived directly from DB categories so renames and unused deletions reflect immediately
     val filterChipNames = remember(categories) {
-        val requiredOrder = listOf(
-            "Food", "Transport", "Shopping", "Groceries",
-            "Bills", "Entertainment", "Healthcare"
-        )
-        val dbNames = categories.map { it.name }
         val ordered = mutableListOf("All")
-        for (name in dbNames) {
-            if (!name.equals("Other", ignoreCase = true) && ordered.none { it.equals(name, true) }) {
-                ordered.add(name)
-            }
-        }
-        for (std in requiredOrder) {
-            if (ordered.none { it.equals(std, true) }) {
-                ordered.add(std)
+        for (cat in categories) {
+            if (!cat.name.equals("Other", ignoreCase = true) &&
+                ordered.none { it.equals(cat.name, ignoreCase = true) }
+            ) {
+                ordered.add(cat.name)
             }
         }
         ordered.add("Other")
@@ -533,7 +526,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    // Modern Add Transaction Screen
     if (showAddTransaction) {
         TransactionEditorDialog(
             db = db,
@@ -556,7 +548,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Modern Edit Transaction Screen
     fullEditExpense?.let { target ->
         TransactionEditorDialog(
             db = db,
@@ -569,7 +560,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Filter & Sort Bottom Sheet
     if (showFilterSheet) {
         TransactionFilterSheet(
             currentFilter = filterState,
@@ -588,7 +578,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Delete Confirmation + Undo Snackbar
     pendingDeleteExpense?.let { target ->
         DeleteDialog(
             target = target,
@@ -616,7 +605,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Quick 1-Tap Category Dialog (from category badge or notification deep link)
     quickCategorizeExpense?.let { target ->
         CategorizeDialog(
             db = db,
@@ -641,7 +629,14 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     }
 
     if (showCategoriesDialog) {
-        CategoriesDialog(db, categories, onDismiss = { showCategoriesDialog = false })
+        CategoriesDialog(
+            db = db,
+            categories = categories,
+            allTransactions = expenses,
+            referenceMonth = month ?: currentMonth,
+            initialShowAllTime = (month == null),
+            onDismiss = { showCategoriesDialog = false }
+        )
     }
 
     if (showDebugDialog) {
