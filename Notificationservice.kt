@@ -5,30 +5,39 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 object NotificationDebugLog {
     private const val PREFS = "spend_debug_prefs"
     private const val KEY_LOGS = "recent_logs"
     private const val KEY_SEEN = "seen_sbn_keys"
+    private const val KEY_LOG_ALL = "log_all_apps"
     private const val SEP = "|||ENTRY|||"
+
+    fun isLogAllEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LOG_ALL, false)
+    }
+
+    fun setLogAllEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_LOG_ALL, enabled).apply()
+    }
 
     fun markSeenIfNew(context: Context, key: String): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_SEEN, "")?.split(SEP)?.filter { it.isNotBlank() } ?: emptyList()
         if (key in existing) return false
-        val updated = (listOf(key) + existing).take(80).joinToString(SEP)
+        val updated = (listOf(key) + existing).take(100).joinToString(SEP)
         prefs.edit().putString(KEY_SEEN, updated).apply()
         return true
     }
 
-    fun add(context: Context, pkg: String, title: String, text: String, parsed: Boolean) {
+    fun add(context: Context, pkg: String, title: String, text: String, status: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val status = if (parsed) "OK" else "SKIP"
         val entry = "[$time][$status] $pkg\nTitle: $title\nText: $text"
         val existing = prefs.getString(KEY_LOGS, "")?.split(SEP)?.filter { it.isNotBlank() } ?: emptyList()
-        val updated = (listOf(entry) + existing).take(15).joinToString(SEP)
+        val updated = (listOf(entry) + existing).take(20).joinToString(SEP)
         prefs.edit().putString(KEY_LOGS, updated).apply()
     }
 
@@ -44,6 +53,7 @@ object NotificationDebugLog {
 
 class ExpenseNotificationService : NotificationListenerService() {
     private var lastQrPromptAt = 0L
+    private var lastAutoExpenseAt = 0L
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -53,61 +63,85 @@ class ExpenseNotificationService : NotificationListenerService() {
             emptyArray()
         }
         for (sbn in active) {
-            processNotification(sbn, allowQrPopup = false)
+            processNotification(sbn, allowPopups = false)
         }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        processNotification(sbn, allowQrPopup = true)
+        processNotification(sbn, allowPopups = true)
     }
 
-    private fun processNotification(sbn: StatusBarNotification?, allowQrPopup: Boolean) {
+    private fun processNotification(sbn: StatusBarNotification?, allowPopups: Boolean) {
         if (sbn == null || sbn.packageName == packageName || sbn.isOngoing) return
 
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val tickerText = sbn.notification?.tickerText?.toString()?.trim().orEmpty()
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.joinToString(" ") { it.toString() }
             ?.trim()
             .orEmpty()
 
-        // Ignores empty "" bigText so normalText is never skipped
         val primaryText = when {
             bigText.isNotBlank() -> bigText
             normalText.isNotBlank() -> normalText
             textLines.isNotBlank() -> textLines
+            subText.isNotBlank() -> subText
+            tickerText.isNotBlank() -> tickerText
             else -> ""
         }
-        if (primaryText.isBlank()) return
+        if (primaryText.isBlank() && title.isBlank()) return
 
-        val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${primaryText.hashCode()}"
+        val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
         if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
 
-        if (TransactionParser.isBlindSamsungQr(sbn.packageName, primaryText)) {
-            if (allowQrPopup) {
-                NotificationDebugLog.add(applicationContext, sbn.packageName, title, primaryText, parsed = true)
+        // 1. Check if this is a blind QR payment notification (MAE or ShopeePay via Samsung Wallet)
+        val blindProvider = TransactionParser.detectBlindQrProvider(sbn.packageName, title, primaryText)
+        if (blindProvider != null) {
+            NotificationDebugLog.add(applicationContext, sbn.packageName, title, primaryText, "QR-PROMPT:$blindProvider")
+            if (allowPopups) {
                 val now = System.currentTimeMillis()
-                if (now - lastQrPromptAt > 10_000L) {
+                val recentlyAutoLogged = (now - lastAutoExpenseAt) <= 15_000L
+                if (!recentlyAutoLogged && (now - lastQrPromptAt) > 8_000L) {
                     lastQrPromptAt = now
-                    QrPromptHelper.showPrompt(applicationContext)
+                    QrPromptHelper.showPrompt(applicationContext, provider = blindProvider)
                 }
             }
             return
         }
 
-        val expense = TransactionParser.parse(sbn.packageName, title, primaryText, sbn.postTime)
+        // 2. Parse detailed bank / wallet payment notifications
+        val parsedExpense = TransactionParser.parse(sbn.packageName, title, primaryText, sbn.postTime)
             ?: if (normalText.isNotBlank() && normalText != primaryText) {
                 TransactionParser.parse(sbn.packageName, title, normalText, sbn.postTime)
             } else null
 
-        if (sbn.packageName in TransactionParser.allowedPackages) {
-            NotificationDebugLog.add(applicationContext, sbn.packageName, title, primaryText, parsed = expense != null)
-        }
+        val shouldLogDebug = sbn.packageName in TransactionParser.allowedPackages ||
+            NotificationDebugLog.isLogAllEnabled(applicationContext)
 
-        if (expense != null) {
-            ExpenseDb(applicationContext).insertIfNotDuplicate(expense)
+        if (parsedExpense != null) {
+            val saved = ExpenseDb(applicationContext).insertIfNotDuplicate(parsedExpense)
+            if (shouldLogDebug) {
+                NotificationDebugLog.add(
+                    applicationContext,
+                    sbn.packageName,
+                    title,
+                    primaryText,
+                    if (saved != null) "SAVED" else "DEDUP-SKIP"
+                )
+            }
+            if (saved != null) {
+                lastAutoExpenseAt = System.currentTimeMillis()
+                QrPromptHelper.cancelActivePrompt(applicationContext)
+                if (allowPopups) {
+                    QrPromptHelper.showExpenseLoggedNotification(applicationContext, saved)
+                }
+            }
+        } else if (shouldLogDebug) {
+            NotificationDebugLog.add(applicationContext, sbn.packageName, title, primaryText, "SKIP")
         }
     }
 }
