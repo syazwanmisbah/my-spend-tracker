@@ -173,6 +173,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                 SELECT id, merchant, pkg, category FROM expenses
                 WHERE ABS(amount - ?) < 0.005
                   AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt')
+                  AND pkg NOT LIKE 'paired:%'
                   AND ABS(timestamp - ?) <= 300000
                 ORDER BY timestamp DESC
                 """.trimIndent(),
@@ -187,8 +188,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                         val userTypedNote = !isPlaceholderQrMerchant(expense.merchant, expense.source)
                         val existingIsGeneric = existingMerchant.contains("QR Payment", ignoreCase = true) ||
                             existingMerchant.equals("ShopeePay Payment", ignoreCase = true)
-                        if (userTypedNote && existingIsGeneric) {
-                            val cv = ContentValues().apply {
+                        val cv = ContentValues().apply {
+                            // Mark as used so a second purchase of the same amount is saved
+                            put("pkg", "paired:$existingPkg")
+                            if (userTypedNote && existingIsGeneric) {
                                 put("merchant", expense.merchant)
                                 if (existingCat.equals("Other", ignoreCase = true) &&
                                     !expense.category.equals("Other", ignoreCase = true)
@@ -196,9 +199,9 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                                     put("category", resolveExistingCategory(db, expense.category))
                                 }
                             }
-                            db.update("expenses", cv, "id = ?", arrayOf(existingId.toString()))
-                            LiveSync.notifyDbChanged()
                         }
+                        db.update("expenses", cv, "id = ?", arrayOf(existingId.toString()))
+                        LiveSync.notifyDbChanged()
                         return null
                     }
                 }
@@ -226,7 +229,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                     if (isCompatibleQrWallet(qrSource, expense.pkg)) {
                         val cv = ContentValues().apply {
                             // Mark row with the bank's package so it is paired once and cannot block a second purchase
-                            put("pkg", expense.pkg)
+                            put("pkg", "paired:${expense.pkg}")
                             if (isPlaceholderQrMerchant(qrMerchant, qrSource) && expense.merchant.isNotBlank()) {
                                 put("merchant", expense.merchant)
                             }
@@ -249,8 +252,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                 SELECT id FROM expenses
                 WHERE ABS(amount - ?) < 0.005
                   AND (
-                    (pkg != ? AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt') AND ABS(timestamp - ?) <= 90000)
-                    OR (pkg = ? AND merchant = ? AND ABS(timestamp - ?) <= 5000)
+                    (REPLACE(pkg, 'paired:', '') != ? AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt') AND ABS(timestamp - ?) <= 90000)
+                    OR (REPLACE(pkg, 'paired:', '') = ? AND merchant = ? AND ABS(timestamp - ?) <= 5000)
                   )
                 LIMIT 1
                 """.trimIndent(),
