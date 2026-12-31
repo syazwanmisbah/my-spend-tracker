@@ -106,10 +106,9 @@ object QrPromptHelper {
         )
 
         val notifId = 20000 + (expense.id % 50000).toInt()
-        val db = ExpenseDb(context)
+        val db = ExpenseDb.getInstance(context)
         val allCats = db.getCategories()
 
-        // Prefer pinned categories for 1-tap buttons, skipping the already-assigned category when possible
         val candidates = allCats.filter { !it.name.equals(expense.category, ignoreCase = true) }
         val quickTwo = candidates.take(2)
         val quickNames = quickTwo.map { it.name.lowercase(Locale.US) }.toSet()
@@ -119,7 +118,6 @@ object QrPromptHelper {
             .take(5)
             .toTypedArray()
 
-        // Tapping the notification body opens the app directly to the full Category Picker for this expense
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             putExtra("pick_category_expense_id", expense.id)
@@ -144,7 +142,6 @@ object QrPromptHelper {
             .setContentIntent(contentPending)
             .setAutoCancel(true)
 
-        // Up to 2 direct 1-tap category buttons
         quickTwo.forEachIndexed { index, catItem ->
             val directIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
                 action = "com.personal.spendtracker.SET_CAT_${expense.id}_$index"
@@ -162,7 +159,6 @@ object QrPromptHelper {
             builder.addAction(0, catItem.name, directPending)
         }
 
-        // 3rd button: inline category chips + custom category text input
         val pickIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
             action = "com.personal.spendtracker.PICK_CAT_${expense.id}"
             putExtra("action_mode", "set_category_input")
@@ -190,6 +186,68 @@ object QrPromptHelper {
         builder.addAction(pickAction)
         nm.notify(notifId, builder.build())
     }
+
+    /**
+     * Extracts amount and merchant cleanly even for numbered shop names ("99 Speedmart 15.80",
+     * "7-Eleven 12.50") and thousands commas ("1,250.00").
+     */
+    fun parseQuickReply(reply: String, defaultMerchant: String): Pair<Double, String>? {
+        val trimmed = reply.trim()
+        if (trimmed.isBlank()) return null
+
+        // 1. Explicit RM / MYR prefix wins directly
+        val explicitRm = Regex(
+            """(?i)\b(?:RM|MYR)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:[.,]\d{1,2})?)\b"""
+        ).find(trimmed)
+        if (explicitRm != null) {
+            val amount = parseAmountToken(explicitRm.groupValues[1])
+            if (amount != null && amount > 0.0) {
+                return amount to cleanReplyMerchant(trimmed.removeRange(explicitRm.range), defaultMerchant)
+            }
+        }
+
+        // 2. Standalone numeric tokens (ignores hyphenated names like 7-Eleven or 7-11)
+        val tokenRegex = Regex(
+            """(?<!\S)(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+[.,]\d{1,2}|\d+)(?!\S)"""
+        )
+        val tokens = tokenRegex.findAll(trimmed).toList()
+        if (tokens.isEmpty()) return null
+
+        val decimalTokens = tokens.filter { it.value.contains('.') || it.value.contains(',') }
+        val chosen = when {
+            decimalTokens.isNotEmpty() -> decimalTokens.last()
+            tokens.size == 1 -> tokens.first()
+            else -> {
+                val nonBrandTokens = tokens.filterNot { match ->
+                    val after = trimmed.substring(match.range.last + 1).trimStart()
+                    (match.value == "99" && after.startsWith("speedmart", ignoreCase = true)) ||
+                        (match.value == "7" && after.startsWith("eleven", ignoreCase = true))
+                }
+                nonBrandTokens.lastOrNull() ?: tokens.last()
+            }
+        }
+
+        val amount = parseAmountToken(chosen.value) ?: return null
+        if (amount <= 0.0) return null
+        return amount to cleanReplyMerchant(trimmed.removeRange(chosen.range), defaultMerchant)
+    }
+
+    private fun parseAmountToken(raw: String): Double? {
+        val normalized = if (Regex("""^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$""").matches(raw)) {
+            raw.replace(",", "")
+        } else {
+            raw.replace(",", ".")
+        }
+        return normalized.toDoubleOrNull()
+    }
+
+    private fun cleanReplyMerchant(leftover: String, defaultMerchant: String): String {
+        return leftover
+            .replace(Regex("""\b(?:RM|MYR)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', ':', ',', '.')
+            .ifBlank { defaultMerchant }
+    }
 }
 
 class QrQuickReplyReceiver : BroadcastReceiver() {
@@ -197,7 +255,7 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
         val mode = intent.getStringExtra("action_mode") ?: "qr_amount"
         val notifId = intent.getIntExtra("notif_id", 5000)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val db = ExpenseDb(context)
+        val db = ExpenseDb.getInstance(context)
 
         when (mode) {
             "qr_amount" -> {
@@ -208,18 +266,13 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     ?.trim()
                     ?: return
 
-                val numMatch = Regex("""\d+(?:[.,]\d{1,2})?""").find(reply)
-                val amount = numMatch?.value?.replace(",", ".")?.toDoubleOrNull()
-
-                if (numMatch == null || amount == null || amount <= 0.0) {
+                val parsed = QrPromptHelper.parseQuickReply(reply, provider)
+                if (parsed == null) {
                     QrPromptHelper.showPrompt(context, provider = provider, existingId = notifId, retryHint = true)
                     return
                 }
 
-                val leftover = reply.removeRange(numMatch.range)
-                    .replace(Regex("""\b(?:RM|MYR)\b""", RegexOption.IGNORE_CASE), "")
-                    .trim(' ', '-', ':', ',')
-                val merchant = leftover.ifBlank { provider }
+                val (amount, merchant) = parsed
                 val initialCategory = TransactionParser.suggestCategory(merchant, provider)
 
                 val saved = db.insertIfNotDuplicate(
@@ -234,7 +287,6 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     bypassDedup = true
                 )
 
-                // Finish inline reply spinner cleanly, then show the Logged + Category Picker notification
                 val donePrompt = NotificationCompat.Builder(context, QrPromptHelper.QR_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_menu_save)
                     .setContentTitle("Amount captured")
@@ -286,7 +338,7 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
         val confirm = NotificationCompat.Builder(context, QrPromptHelper.LOGGED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle(title)
-            .setContentText(ExpenseDb(context).budgetWarning(category) ?: "Category: $category")
+            .setContentText(ExpenseDb.getInstance(context).budgetWarning(category) ?: "Category: $category")
             .setTimeoutAfter(2200L)
             .setAutoCancel(true)
             .build()
