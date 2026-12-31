@@ -15,6 +15,11 @@ object NotificationDebugLog {
     private const val KEY_LOG_ALL = "log_all_apps"
     private const val SEP = "|||ENTRY|||"
 
+    val smsPackages = setOf(
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging"
+    )
+
     fun isLogAllEnabled(context: Context): Boolean {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LOG_ALL, false)
     }
@@ -43,7 +48,13 @@ object NotificationDebugLog {
 
     fun getAll(context: Context): List<String> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_LOGS, "")?.split(SEP)?.filter { it.isNotBlank() } ?: emptyList()
+        return prefs.getString(KEY_LOGS, "")
+            ?.split(SEP)
+            ?.filter { entry ->
+                entry.isNotBlank() &&
+                    !(smsPackages.any { entry.contains(it) } && entry.contains("[SKIP]"))
+            }
+            ?: emptyList()
     }
 
     fun clear(context: Context) {
@@ -98,7 +109,7 @@ class ExpenseNotificationService : NotificationListenerService() {
         val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
         if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
 
-        // 1. Check if this is a blind QR payment notification (MAE or ShopeePay via Samsung Wallet)
+        // 1. Blind QR payment prompt (MAE or ShopeePay via Samsung Wallet)
         val blindProvider = TransactionParser.detectBlindQrProvider(sbn.packageName, title, primaryText)
         if (blindProvider != null) {
             NotificationDebugLog.add(applicationContext, sbn.packageName, title, primaryText, "QR-PROMPT:$blindProvider")
@@ -113,14 +124,20 @@ class ExpenseNotificationService : NotificationListenerService() {
             return
         }
 
-        // 2. Parse detailed bank / wallet payment notifications
+        // 2. Parse bank, wallet, or bill-payment notifications
         val parsedExpense = TransactionParser.parse(sbn.packageName, title, primaryText, sbn.postTime)
             ?: if (normalText.isNotBlank() && normalText != primaryText) {
                 TransactionParser.parse(sbn.packageName, title, normalText, sbn.postTime)
             } else null
 
-        val shouldLogDebug = sbn.packageName in TransactionParser.allowedPackages ||
-            NotificationDebugLog.isLogAllEnabled(applicationContext)
+        // Never store private SMS / OTPs in Debug Log unless the SMS matched a bill payment
+        val isSmsApp = sbn.packageName in NotificationDebugLog.smsPackages
+        val shouldLogDebug = if (isSmsApp) {
+            parsedExpense != null
+        } else {
+            sbn.packageName in TransactionParser.allowedPackages ||
+                NotificationDebugLog.isLogAllEnabled(applicationContext)
+        }
 
         if (parsedExpense != null) {
             val saved = ExpenseDb(applicationContext).insertIfNotDuplicate(parsedExpense)
