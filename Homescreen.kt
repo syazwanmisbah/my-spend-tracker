@@ -21,13 +21,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.launch
 
 private fun isListenerEnabled(context: Context): Boolean {
     val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: ""
@@ -88,9 +88,9 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         if (uri != null) {
             try {
                 val json = db.exportBackup()
-                context.contentResolver.openOutputStream(uri, "wt")!!.use {
-                    it.write(json.toByteArray(Charsets.UTF_8))
-                }
+                val stream = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("Unable to open backup destination")
+                stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                 showMessage("Backup saved")
             } catch (_: Exception) {
                 showMessage("Backup failed. Please try again.")
@@ -103,10 +103,12 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     ) { uri ->
         if (uri != null) {
             try {
-                val json = context.contentResolver.openInputStream(uri)!!.use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                }
+                val stream = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Unable to open backup file")
+                val json = stream.use { it.readBytes().toString(Charsets.UTF_8) }
                 val (added, skipped) = db.restoreBackup(json)
+                expenses = db.getAll()
+                categories = db.getCategories()
                 showMessage("Restored: $added added, $skipped skipped")
             } catch (_: Exception) {
                 showMessage("Restore failed: not a valid backup file. Nothing changed.")
@@ -130,14 +132,15 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         notifPermOn = hasPostNotifPermission(context)
     }
 
-    // Re-read on each recomposition so a new month is picked up after midnight
-    val currentMonth = YearMonth.now()
+    val currentMonth = remember(resumeTick) { YearMonth.now() }
     val month = monthOffset?.let { currentMonth.plusMonths(it.toLong()) }
-    val filteredExpenses = expenses.filter {
-        (month == null || monthOf(it.timestamp) == month) &&
-            (selectedFilter == "All" || it.category.equals(selectedFilter, ignoreCase = true))
+    val filteredExpenses = remember(expenses, month, selectedFilter) {
+        expenses.filter {
+            (month == null || monthOf(it.timestamp) == month) &&
+                (selectedFilter == "All" || it.category.equals(selectedFilter, ignoreCase = true))
+        }
     }
-    val displayedTotal = filteredExpenses.sumOf { it.amount }
+    val displayedTotal = remember(filteredExpenses) { filteredExpenses.sumOf { it.amount } }
 
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -178,74 +181,88 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!listenerOn) {
-                    Button(onClick = {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    }) {
-                        Text("Enable Listener")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    if (!listenerOn) {
+                        Button(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }) {
+                            Text("Enable Listener")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Listener")
+                        }
                     }
-                } else {
+                }
+
+                item {
                     OutlinedButton(
-                        onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                        onClick = { showCategoriesDialog = true },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text("Listener")
+                        Text("Categories")
                     }
                 }
 
-                OutlinedButton(
-                    onClick = { showCategoriesDialog = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Categories")
-                }
-
-                OutlinedButton(
-                    onClick = { showDebugDialog = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Debug")
+                item {
+                    OutlinedButton(
+                        onClick = { showDebugDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Debug")
+                    }
                 }
 
                 if (expenses.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = {
-                            val share = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
-                                putExtra(Intent.EXTRA_TEXT, db.exportCsv())
-                            }
-                            context.startActivity(Intent.createChooser(share, "Export CSV"))
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("CSV")
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
+                                    putExtra(Intent.EXTRA_TEXT, db.exportCsv())
+                                }
+                                context.startActivity(Intent.createChooser(share, "Export CSV"))
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("CSV")
+                        }
                     }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                        backupLauncher.launch("spend-backup-$date.json")
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Backup")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                            backupLauncher.launch("spend-backup-$date.json")
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Backup")
+                    }
                 }
-                OutlinedButton(
-                    onClick = { restoreLauncher.launch(arrayOf("*/*")) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Restore")
+                item {
+                    OutlinedButton(
+                        onClick = { restoreLauncher.launch(arrayOf("application/json", "text/json", "*/*")) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Restore")
+                    }
                 }
-                OutlinedButton(
-                    onClick = { showInsights = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Budget & Chart")
+                item {
+                    OutlinedButton(
+                        onClick = { showInsights = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Budget & Chart")
+                    }
                 }
             }
 
@@ -260,7 +277,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Category Filter Bar
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val filterNames = listOf("All") + categories.map { it.name }
                 items(filterNames) { catName ->
@@ -289,6 +305,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                     items(filteredExpenses, key = { it.id }) { item ->
                         ExpenseCard(
                             item = item,
+                            showYear = (month == null),
                             onEdit = { editingExpense = item },
                             onDelete = { pendingDeleteExpense = item }
                         )
@@ -356,7 +373,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             categories = categories,
             selectedFilter = selectedFilter,
             onDismiss = { showAddDialog = false },
-            // A new entry is dated today, so jump back to this month
             onSaved = { if (monthOffset != null) monthOffset = 0 }
         )
     }
