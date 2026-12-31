@@ -10,9 +10,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +27,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private var resumeTick by mutableStateOf(0)
@@ -48,14 +52,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = ExpenseDb(this)
+        val initialPickExpenseId = intent?.getLongExtra("pick_category_expense_id", -1L) ?: -1L
+        intent?.removeExtra("pick_category_expense_id")
 
         setContent {
             MaterialTheme {
                 var expenses by remember { mutableStateOf(db.getAll()) }
+                var categories by remember { mutableStateOf(db.getCategories()) }
+                var selectedFilter by remember { mutableStateOf("All") }
                 var listenerOn by remember { mutableStateOf(isListenerEnabled()) }
                 var notifPermOn by remember { mutableStateOf(hasPostNotifPermission()) }
+
                 var showAddDialog by remember { mutableStateOf(false) }
+                var showCategoriesDialog by remember { mutableStateOf(false) }
                 var showDebugDialog by remember { mutableStateOf(false) }
+                var editingExpense by remember {
+                    mutableStateOf(
+                        if (initialPickExpenseId > 0) db.getExpenseById(initialPickExpenseId) else null
+                    )
+                }
 
                 val permLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
@@ -63,13 +78,27 @@ class MainActivity : ComponentActivity() {
                     notifPermOn = granted
                 }
 
+                LaunchedEffect(Unit) {
+                    if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
+                        permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+
                 LaunchedEffect(resumeTick, LiveSync.revision) {
                     expenses = db.getAll()
+                    categories = db.getCategories()
+                    if (selectedFilter != "All" && categories.none { it.name.equals(selectedFilter, true) }) {
+                        selectedFilter = "All"
+                    }
                     listenerOn = isListenerEnabled()
                     notifPermOn = hasPostNotifPermission()
                 }
 
-                val total = expenses.sumOf { it.amount }
+                val filteredExpenses = remember(expenses, selectedFilter) {
+                    if (selectedFilter == "All") expenses
+                    else expenses.filter { it.category.equals(selectedFilter, ignoreCase = true) }
+                }
+                val displayedTotal = filteredExpenses.sumOf { it.amount }
                 val sdf = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
 
                 Scaffold(
@@ -86,13 +115,13 @@ class MainActivity : ComponentActivity() {
                             .padding(16.dp)
                     ) {
                         Text(
-                            text = String.format(Locale.US, "RM %.2f", total),
+                            text = String.format(Locale.US, "RM %.2f", displayedTotal),
                             style = MaterialTheme.typography.headlineLarge,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = if (listenerOn) {
-                                "● Auto-Listener Active • ${expenses.size} transactions"
+                                "● Auto-Listener Active • ${filteredExpenses.size} shown ($selectedFilter)"
                             } else {
                                 "○ Listener OFF — Enable below to capture payments"
                             },
@@ -101,9 +130,9 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Medium
                         )
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (!listenerOn) {
                                 Button(onClick = {
                                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -111,26 +140,40 @@ class MainActivity : ComponentActivity() {
                                     Text("Enable Listener")
                                 }
                             } else {
-                                OutlinedButton(onClick = {
-                                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                }) {
+                                OutlinedButton(
+                                    onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
                                     Text("Listener")
                                 }
                             }
 
-                            OutlinedButton(onClick = { showDebugDialog = true }) {
+                            OutlinedButton(
+                                onClick = { showCategoriesDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Categories")
+                            }
+
+                            OutlinedButton(
+                                onClick = { showDebugDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
                                 Text("Debug")
                             }
 
                             if (expenses.isNotEmpty()) {
-                                OutlinedButton(onClick = {
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
-                                        putExtra(Intent.EXTRA_TEXT, db.exportCsv())
-                                    }
-                                    startActivity(Intent.createChooser(share, "Export CSV"))
-                                }) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
+                                            putExtra(Intent.EXTRA_TEXT, db.exportCsv())
+                                        }
+                                        startActivity(Intent.createChooser(share, "Export CSV"))
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
                                     Text("CSV")
                                 }
                             }
@@ -141,26 +184,44 @@ class MainActivity : ComponentActivity() {
                             FilledTonalButton(onClick = {
                                 permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }) {
-                                Text("Allow QR Quick-Reply Popups")
+                                Text("Allow Logged & QR Notification Popups")
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
 
-                        if (expenses.isEmpty()) {
+                        // Category Filter Bar
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val filterNames = listOf("All") + categories.map { it.name }
+                            items(filterNames) { catName ->
+                                CategoryChip(
+                                    label = catName,
+                                    selected = selectedFilter.equals(catName, ignoreCase = true),
+                                    onClick = { selectedFilter = catName }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        if (filteredExpenses.isEmpty()) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "No expenses recorded yet.\nTap + to test or make a card/QR payment.",
+                                    "No transactions in '$selectedFilter'.\nTap + to test or make a card/QR payment.",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(expenses, key = { it.id }) { item ->
-                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                items(filteredExpenses, key = { it.id }) { item ->
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { editingExpense = item }
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -170,10 +231,28 @@ class MainActivity : ComponentActivity() {
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(item.merchant, fontWeight = FontWeight.SemiBold)
-                                                Text(
-                                                    "${item.source} • ${sdf.format(Date(item.timestamp))}",
-                                                    style = MaterialTheme.typography.bodySmall
-                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                                        modifier = Modifier.clickable { editingExpense = item }
+                                                    ) {
+                                                        Text(
+                                                            text = "${item.category} ▾",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        "${item.source} • ${sdf.format(Date(item.timestamp))}",
+                                                        style = MaterialTheme.typography.bodySmall
+                                                    )
+                                                }
                                             }
                                             Column(horizontalAlignment = Alignment.End) {
                                                 Text(
@@ -181,10 +260,7 @@ class MainActivity : ComponentActivity() {
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 TextButton(
-                                                    onClick = {
-                                                        db.deleteById(item.id)
-                                                        expenses = db.getAll()
-                                                    },
+                                                    onClick = { db.deleteById(item.id) },
                                                     contentPadding = PaddingValues(0.dp)
                                                 ) {
                                                     Text("Delete", style = MaterialTheme.typography.labelSmall)
@@ -198,9 +274,158 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // 1. Choose / Change Category Dialog for any Expense
+                editingExpense?.let { target ->
+                    var quickNewCat by remember { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = { editingExpense = null },
+                        title = {
+                            Text("Categorise ${String.format(Locale.US, "RM %.2f", target.amount)}")
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(target.merchant, fontWeight = FontWeight.Medium)
+                                LazyColumn(
+                                    modifier = Modifier.heightIn(max = 240.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(categories, key = { it.id }) { cat ->
+                                        val isCurrent = cat.name.equals(target.category, ignoreCase = true)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isCurrent) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    db.updateCategory(target.id, cat.name)
+                                                    editingExpense = null
+                                                }
+                                        ) {
+                                            Text(
+                                                text = if (isCurrent) "✓ ${cat.name}" else cat.name,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = quickNewCat,
+                                        onValueChange = { quickNewCat = it },
+                                        label = { Text("Or new category") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(onClick = {
+                                        if (quickNewCat.isNotBlank()) {
+                                            db.updateCategory(target.id, quickNewCat.trim())
+                                            editingExpense = null
+                                        }
+                                    }) {
+                                        Text("Set")
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { editingExpense = null }) {
+                                Text("Close")
+                            }
+                        }
+                    )
+                }
+
+                // 2. Manage Categories Dialog (Add, Pin ★ to Notification, Delete)
+                if (showCategoriesDialog) {
+                    var newCatName by remember { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = { showCategoriesDialog = false },
+                        title = { Text("Manage Categories") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "Tap ★ to pin your top 2 categories as 1-tap notification buttons.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = newCatName,
+                                        onValueChange = { newCatName = it },
+                                        label = { Text("New category (e.g. Coffee)") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(onClick = {
+                                        if (db.addCategory(newCatName)) {
+                                            newCatName = ""
+                                        }
+                                    }) {
+                                        Text("Add")
+                                    }
+                                }
+                                LazyColumn(
+                                    modifier = Modifier.heightIn(max = 280.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(categories, key = { it.id }) { cat ->
+                                        Card(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(cat.name, fontWeight = FontWeight.Medium)
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    TextButton(onClick = {
+                                                        db.togglePinCategory(cat.id, cat.pinned)
+                                                    }) {
+                                                        Text(if (cat.pinned) "★ Pinned" else "☆ Pin")
+                                                    }
+                                                    if (!cat.name.equals("Other", ignoreCase = true)) {
+                                                        TextButton(onClick = {
+                                                            db.deleteCategory(cat.name)
+                                                        }) {
+                                                            Text("✕")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showCategoriesDialog = false }) {
+                                Text("Done")
+                            }
+                        }
+                    )
+                }
+
+                // 3. Add Manual Expense Dialog (with Category Picker)
                 if (showAddDialog) {
                     var merchant by remember { mutableStateOf("") }
                     var amountText by remember { mutableStateOf("") }
+                    var chosenCategory by remember {
+                        mutableStateOf(
+                            if (selectedFilter != "All") selectedFilter
+                            else categories.firstOrNull()?.name ?: "Other"
+                        )
+                    }
                     AlertDialog(
                         onDismissRequest = { showAddDialog = false },
                         title = { Text("Add Manual Expense") },
@@ -209,31 +434,46 @@ class MainActivity : ComponentActivity() {
                                 OutlinedTextField(
                                     value = merchant,
                                     onValueChange = { merchant = it },
-                                    label = { Text("Merchant (e.g. Nasi Kandar)") }
+                                    label = { Text("Merchant (e.g. Nasi Kandar)") },
+                                    singleLine = true
                                 )
                                 OutlinedTextField(
                                     value = amountText,
                                     onValueChange = { amountText = it },
                                     label = { Text("Amount (RM)") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true
                                 )
+                                Text("Category:", style = MaterialTheme.typography.labelMedium)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(categories, key = { it.id }) { cat ->
+                                        CategoryChip(
+                                            label = cat.name,
+                                            selected = chosenCategory.equals(cat.name, ignoreCase = true),
+                                            onClick = { chosenCategory = cat.name }
+                                        )
+                                    }
+                                }
                             }
                         },
                         confirmButton = {
                             Button(onClick = {
                                 val amt = amountText.replace(",", ".").toDoubleOrNull()
                                 if (amt != null && amt > 0) {
-                                    db.insertIfNotDuplicate(
+                                    val saved = db.insertIfNotDuplicate(
                                         Expense(
                                             amount = amt,
                                             merchant = merchant.trim().ifBlank { "Manual Expense" },
                                             source = "Manual Entry",
                                             pkg = "manual",
-                                            timestamp = System.currentTimeMillis()
+                                            timestamp = System.currentTimeMillis(),
+                                            category = chosenCategory
                                         ),
                                         bypassDedup = true
                                     )
-                                    expenses = db.getAll()
+                                    if (saved != null) {
+                                        QrPromptHelper.showExpenseLoggedNotification(this@MainActivity, saved)
+                                    }
                                     showAddDialog = false
                                 }
                             }) {
@@ -248,26 +488,46 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                // 4. Debug Dialog (with Log All Apps toggle for troubleshooting new wallets)
                 if (showDebugDialog) {
                     var logs by remember { mutableStateOf(NotificationDebugLog.getAll(this@MainActivity)) }
+                    var logAll by remember {
+                        mutableStateOf(NotificationDebugLog.isLogAllEnabled(this@MainActivity))
+                    }
                     AlertDialog(
                         onDismissRequest = { showDebugDialog = false },
-                        title = { Text("Recent Bank Alerts") },
+                        title = { Text("Recent Wallet Alerts") },
                         text = {
-                            if (logs.isEmpty()) {
-                                Text("No bank notifications captured yet.")
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier.heightIn(max = 360.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    items(logs) { logText ->
-                                        Card(modifier = Modifier.fillMaxWidth()) {
-                                            Text(
-                                                text = logText,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                modifier = Modifier.padding(8.dp)
-                                            )
+                                    Text("Log ALL apps (for testing)", style = MaterialTheme.typography.bodySmall)
+                                    Switch(
+                                        checked = logAll,
+                                        onCheckedChange = {
+                                            logAll = it
+                                            NotificationDebugLog.setLogAllEnabled(this@MainActivity, it)
+                                        }
+                                    )
+                                }
+                                if (logs.isEmpty()) {
+                                    Text("No notifications captured yet.")
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.heightIn(max = 320.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(logs) { logText ->
+                                            Card(modifier = Modifier.fillMaxWidth()) {
+                                                Text(
+                                                    text = logText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.padding(8.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -292,5 +552,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Text(
+            text = label,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        )
     }
 }
