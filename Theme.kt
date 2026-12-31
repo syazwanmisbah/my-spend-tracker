@@ -2,6 +2,8 @@ package com.personal.spendtracker
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -33,7 +35,6 @@ enum class AppThemeMode {
 
 /**
  * Reactive UI preferences for theme mode, privacy amount masking, and currency symbol.
- * Backed by SharedPreferences so later phases (Home eye icon, Settings) share one source of truth.
  */
 object ThemePreferences {
     private const val PREFS_NAME = "spend_ui_prefs"
@@ -162,6 +163,16 @@ data class CategoryVisual(
     val tint: Color,
     val container: Color
 )
+
+@Immutable
+data class CategoryColorPreset(
+    val hex: String,
+    val label: String,
+    val lightVisual: CategoryVisual,
+    val darkVisual: CategoryVisual
+) {
+    fun visual(isDark: Boolean): CategoryVisual = if (isDark) darkVisual else lightVisual
+}
 
 @Immutable
 data class SpendSpacing(
@@ -319,7 +330,6 @@ val SpendShapes = Shapes(
     extraLarge = RoundedCornerShape(SpendRadius.hero)
 )
 
-// Tabular figures ("tnum") keep currency digits aligned across cards, inputs, and charts
 val SpendTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -413,51 +423,160 @@ val SpendTypography = Typography(
 )
 
 object CategoryPalette {
-    private val lightDefaults = mapOf(
-        "food" to CategoryVisual(Color(0xFFEA580C), Color(0xFFFFEDD5)),
-        "transport" to CategoryVisual(Color(0xFF2563EB), Color(0xFFDBEAFE)),
-        "shopping" to CategoryVisual(Color(0xFF773BEE), Color(0xFFE9DFFF)),
-        "groceries" to CategoryVisual(Color(0xFF16A34A), Color(0xFFDCFCE7)),
-        "bills" to CategoryVisual(Color(0xFFD97706), Color(0xFFFEF3C7)),
-        "entertainment" to CategoryVisual(Color(0xFFDB2777), Color(0xFFFCE7F3)),
-        "healthcare" to CategoryVisual(Color(0xFFE11D48), Color(0xFFFFE4E6)),
-        "income" to CategoryVisual(Color(0xFF22B573), Color(0xFFE6F8EF)),
-        "other" to CategoryVisual(Color(0xFF5425B8), Color(0xFFF0ECF9))
+    val Presets: List<CategoryColorPreset> = listOf(
+        CategoryColorPreset(
+            hex = "#5425B8",
+            label = "Royal Purple",
+            lightVisual = CategoryVisual(Color(0xFF5425B8), Color(0xFFF0ECF9)),
+            darkVisual = CategoryVisual(Color(0xFFA78BFA), Color(0xFF241C3A))
+        ),
+        CategoryColorPreset(
+            hex = "#773BEE",
+            label = "Vibrant Violet",
+            lightVisual = CategoryVisual(Color(0xFF773BEE), Color(0xFFE9DFFF)),
+            darkVisual = CategoryVisual(Color(0xFFB392FF), Color(0xFF2D2052))
+        ),
+        CategoryColorPreset(
+            hex = "#EA580C",
+            label = "Sunset Orange",
+            lightVisual = CategoryVisual(Color(0xFFEA580C), Color(0xFFFFEDD5)),
+            darkVisual = CategoryVisual(Color(0xFFFB923C), Color(0xFF3B2110))
+        ),
+        CategoryColorPreset(
+            hex = "#2563EB",
+            label = "Ocean Blue",
+            lightVisual = CategoryVisual(Color(0xFF2563EB), Color(0xFFDBEAFE)),
+            darkVisual = CategoryVisual(Color(0xFF60A5FA), Color(0xFF152744))
+        ),
+        CategoryColorPreset(
+            hex = "#16A34A",
+            label = "Emerald Green",
+            lightVisual = CategoryVisual(Color(0xFF16A34A), Color(0xFFDCFCE7)),
+            darkVisual = CategoryVisual(Color(0xFF4ADE80), Color(0xFF123123))
+        ),
+        CategoryColorPreset(
+            hex = "#D97706",
+            label = "Golden Amber",
+            lightVisual = CategoryVisual(Color(0xFFD97706), Color(0xFFFEF3C7)),
+            darkVisual = CategoryVisual(Color(0xFFFBBF24), Color(0xFF38280C))
+        ),
+        CategoryColorPreset(
+            hex = "#DB2777",
+            label = "Berry Pink",
+            lightVisual = CategoryVisual(Color(0xFFDB2777), Color(0xFFFCE7F3)),
+            darkVisual = CategoryVisual(Color(0xFFF472B6), Color(0xFF3B152B))
+        ),
+        CategoryColorPreset(
+            hex = "#E11D48",
+            label = "Crimson Rose",
+            lightVisual = CategoryVisual(Color(0xFFE11D48), Color(0xFFFFE4E6)),
+            darkVisual = CategoryVisual(Color(0xFFFB7185), Color(0xFF3B1622))
+        ),
+        CategoryColorPreset(
+            hex = "#0D9488",
+            label = "Lagoon Teal",
+            lightVisual = CategoryVisual(Color(0xFF0D9488), Color(0xFFCCFBF1)),
+            darkVisual = CategoryVisual(Color(0xFF2DD4BF), Color(0xFF113232))
+        ),
+        CategoryColorPreset(
+            hex = "#4F46E5",
+            label = "Indigo",
+            lightVisual = CategoryVisual(Color(0xFF4F46E5), Color(0xFFE0E7FF)),
+            darkVisual = CategoryVisual(Color(0xFF818CF8), Color(0xFF1C2047))
+        ),
+        CategoryColorPreset(
+            hex = "#0284C7",
+            label = "Sky Cyan",
+            lightVisual = CategoryVisual(Color(0xFF0284C7), Color(0xFFE0F2FE)),
+            darkVisual = CategoryVisual(Color(0xFF38BDF8), Color(0xFF112A3E))
+        ),
+        CategoryColorPreset(
+            hex = "#475569",
+            label = "Cool Slate",
+            lightVisual = CategoryVisual(Color(0xFF475569), Color(0xFFF1F5F9)),
+            darkVisual = CategoryVisual(Color(0xFF94A3B8), Color(0xFF1E293B))
+        )
     )
 
-    private val darkDefaults = mapOf(
-        "food" to CategoryVisual(Color(0xFFFB923C), Color(0xFF3B2110)),
-        "transport" to CategoryVisual(Color(0xFF60A5FA), Color(0xFF152744)),
-        "shopping" to CategoryVisual(Color(0xFFB392FF), Color(0xFF2D2052)),
-        "groceries" to CategoryVisual(Color(0xFF4ADE80), Color(0xFF123123)),
-        "bills" to CategoryVisual(Color(0xFFFBBF24), Color(0xFF38280C)),
-        "entertainment" to CategoryVisual(Color(0xFFF472B6), Color(0xFF3B152B)),
-        "healthcare" to CategoryVisual(Color(0xFFFB7185), Color(0xFF3B1622)),
-        "income" to CategoryVisual(Color(0xFF34D399), Color(0xFF133326)),
-        "other" to CategoryVisual(Color(0xFFA78BFA), Color(0xFF241C3A))
+    private val presetByHex = Presets.associateBy { it.hex.uppercase(Locale.US) }
+
+    private val defaultHexByName = mapOf(
+        "food" to "#EA580C",
+        "transport" to "#2563EB",
+        "shopping" to "#773BEE",
+        "groceries" to "#16A34A",
+        "bills" to "#D97706",
+        "entertainment" to "#DB2777",
+        "healthcare" to "#E11D48",
+        "other" to "#5425B8"
     )
 
-    private val lightFallbacks = listOf(
-        CategoryVisual(Color(0xFF0D9488), Color(0xFFCCFBF1)),
-        CategoryVisual(Color(0xFF4F46E5), Color(0xFFE0E7FF)),
-        CategoryVisual(Color(0xFF9333EA), Color(0xFFF3E8FF)),
-        CategoryVisual(Color(0xFF0284C7), Color(0xFFE0F2FE))
-    )
+    private val incomeLight = CategoryVisual(Color(0xFF22B573), Color(0xFFE6F8EF))
+    private val incomeDark = CategoryVisual(Color(0xFF34D399), Color(0xFF133326))
 
-    private val darkFallbacks = listOf(
-        CategoryVisual(Color(0xFF2DD4BF), Color(0xFF113232)),
-        CategoryVisual(Color(0xFF818CF8), Color(0xFF1C2047)),
-        CategoryVisual(Color(0xFFC084FC), Color(0xFF2E1A47)),
-        CategoryVisual(Color(0xFF38BDF8), Color(0xFF112A3E))
-    )
+    private val fallbackHexes = listOf("#0D9488", "#4F46E5", "#773BEE", "#0284C7")
 
-    fun resolve(categoryName: String, isDark: Boolean): CategoryVisual {
+    @Volatile
+    private var customColorHexMap: Map<String, String> = emptyMap()
+
+    var styleRevision by mutableStateOf(0L)
+        private set
+
+    fun syncCustomColors(customMap: Map<String, String>) {
+        if (customColorHexMap == customMap) return
+        customColorHexMap = customMap
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            styleRevision = System.currentTimeMillis()
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                styleRevision = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun visualForHex(hex: String, isDark: Boolean): CategoryVisual? {
+        val clean = hex.trim().uppercase(Locale.US)
+        if (clean.isBlank()) return null
+        presetByHex[clean]?.let { return it.visual(isDark) }
+        return runCatching {
+            val parsed = Color(android.graphics.Color.parseColor(clean))
+            val bg = if (isDark) parsed.copy(alpha = 0.22f) else parsed.copy(alpha = 0.14f)
+            CategoryVisual(tint = parsed, container = bg)
+        }.getOrNull()
+    }
+
+    fun defaultHexFor(categoryName: String): String {
         val key = categoryName.trim().lowercase(Locale.US)
-        val table = if (isDark) darkDefaults else lightDefaults
-        table[key]?.let { return it }
-        val fallbacks = if (isDark) darkFallbacks else lightFallbacks
-        val idx = (key.hashCode() and 0x7FFFFFFF) % fallbacks.size
-        return fallbacks[idx]
+        customColorHexMap[key]?.takeIf { it.isNotBlank() }?.let { return it.uppercase(Locale.US) }
+        defaultHexByName[key]?.let { return it }
+        val idx = (key.hashCode() and 0x7FFFFFFF) % fallbackHexes.size
+        return fallbackHexes[idx]
+    }
+
+    fun resolve(categoryName: String, isDark: Boolean, explicitHex: String = ""): CategoryVisual {
+        // Read styleRevision so active Composables recompose when colours are edited
+        @Suppress("UNUSED_VARIABLE")
+        val rev = styleRevision
+
+        if (explicitHex.isNotBlank()) {
+            visualForHex(explicitHex, isDark)?.let { return it }
+        }
+
+        val key = categoryName.trim().lowercase(Locale.US)
+        customColorHexMap[key]?.let { savedHex ->
+            visualForHex(savedHex, isDark)?.let { return it }
+        }
+
+        if (key == "income" || key == "salary" || key == "bonus" || key == "freelance") {
+            return if (isDark) incomeDark else incomeLight
+        }
+
+        defaultHexByName[key]?.let { defHex ->
+            presetByHex[defHex]?.let { return it.visual(isDark) }
+        }
+
+        val idx = (key.hashCode() and 0x7FFFFFFF) % fallbackHexes.size
+        return presetByHex.getValue(fallbackHexes[idx]).visual(isDark)
     }
 }
 
@@ -556,10 +675,6 @@ fun SpendTrackerTheme(
     }
 }
 
-/**
- * Reusable fintech card surface: pure white (or elevated dark) card with smooth 18dp corners
- * and a 1dp hairline border instead of heavy visual clutter.
- */
 @Composable
 fun FintechSurfaceCard(
     modifier: Modifier = Modifier,
@@ -581,9 +696,6 @@ fun FintechSurfaceCard(
     }
 }
 
-/**
- * Reusable purple gradient hero card for primary financial summaries.
- */
 @Composable
 fun FintechHeroCard(
     modifier: Modifier = Modifier,
@@ -606,9 +718,6 @@ fun FintechHeroCard(
     }
 }
 
-/**
- * Clean capsule status badge (e.g. Auto-Listener active green vs inactive danger/neutral).
- */
 @Composable
 fun FintechStatusPill(
     label: String,
@@ -655,9 +764,6 @@ fun FintechStatusPill(
     }
 }
 
-/**
- * Formats MYR amounts consistently and respects the eye-icon privacy toggle.
- */
 fun formatCurrencyAmount(
     amount: Double,
     masked: Boolean = ThemePreferences.hideAmounts,
