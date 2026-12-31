@@ -1,0 +1,1734 @@
+package com.personal.spendtracker
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+enum class TransactionSortOption(val label: String, val shortLabel: String) {
+    DATE_DESC("Date: Newest first", "Newest"),
+    DATE_ASC("Date: Oldest first", "Oldest"),
+    AMOUNT_DESC("Amount: High to low", "Highest RM"),
+    AMOUNT_ASC("Amount: Low to high", "Lowest RM")
+}
+
+enum class DateRangePreset(val label: String) {
+    SELECTED_PERIOD("Selected Period"),
+    TODAY("Today"),
+    LAST_7_DAYS("Last 7 Days"),
+    LAST_30_DAYS("Last 30 Days"),
+    CUSTOM("Custom Range")
+}
+
+enum class TransactionTypeFilter(val label: String) {
+    ALL("All"),
+    EXPENSE_ONLY("Expenses"),
+    INCOME_ONLY("Income")
+}
+
+data class TransactionFilterState(
+    val searchQuery: String = "",
+    val paymentMethod: String = "All",
+    val typeFilter: TransactionTypeFilter = TransactionTypeFilter.ALL,
+    val datePreset: DateRangePreset = DateRangePreset.SELECTED_PERIOD,
+    val customStartDate: LocalDate? = null,
+    val customEndDate: LocalDate? = null,
+    val sortOption: TransactionSortOption = TransactionSortOption.DATE_DESC
+) {
+    val activeFilterCount: Int
+        get() {
+            var count = 0
+            if (paymentMethod != "All") count++
+            if (typeFilter != TransactionTypeFilter.ALL) count++
+            if (datePreset != DateRangePreset.SELECTED_PERIOD) count++
+            return count
+        }
+
+    fun hasAnyConstraint(selectedCategory: String): Boolean {
+        return searchQuery.isNotBlank() ||
+            !selectedCategory.equals("All", ignoreCase = true) ||
+            activeFilterCount > 0
+    }
+
+    fun dateRangeLabel(): String? {
+        val fmt = DateTimeFormatter.ofPattern("dd MMM", Locale.US)
+        return when (datePreset) {
+            DateRangePreset.SELECTED_PERIOD -> null
+            DateRangePreset.TODAY -> "Today"
+            DateRangePreset.LAST_7_DAYS -> "Last 7 Days"
+            DateRangePreset.LAST_30_DAYS -> "Last 30 Days"
+            DateRangePreset.CUSTOM -> {
+                val s = customStartDate?.format(fmt) ?: "Start"
+                val e = customEndDate?.format(fmt) ?: "Now"
+                "$s – $e"
+            }
+        }
+    }
+}
+
+val DefaultPaymentMethods = listOf(
+    "MAE QR",
+    "ShopeePay",
+    "Samsung Wallet",
+    "Maybank Card",
+    "TNG eWallet",
+    "CIMB OCTO",
+    "Cash",
+    "Bank Transfer",
+    "Card"
+)
+
+private val IncomePresetCategories = listOf(
+    "Salary",
+    "Bonus",
+    "Freelance",
+    "Transfer",
+    "Refund",
+    "Other"
+)
+
+/**
+ * Applies period/date-range, category, payment method, type, search query, and sort order.
+ */
+fun filterAndSortTransactions(
+    allExpenses: List<Expense>,
+    headerMonth: YearMonth?,
+    selectedCategory: String,
+    filterState: TransactionFilterState
+): List<Expense> {
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+
+    val dateBounds: Pair<Long, Long>? = when (filterState.datePreset) {
+        DateRangePreset.SELECTED_PERIOD -> null
+        DateRangePreset.TODAY -> {
+            val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+            start to end
+        }
+        DateRangePreset.LAST_7_DAYS -> {
+            val start = today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+            start to end
+        }
+        DateRangePreset.LAST_30_DAYS -> {
+            val start = today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+            start to end
+        }
+        DateRangePreset.CUSTOM -> {
+            val sDate = filterState.customStartDate
+            val eDate = filterState.customEndDate
+            val start = sDate?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE
+            val end = eDate?.plusDays(1)?.atStartOfDay(zone)?.toInstant()?.toEpochMilli()?.minus(1L)
+                ?: Long.MAX_VALUE
+            if (start <= end) start to end else end to start
+        }
+    }
+
+    val q = filterState.searchQuery.trim().lowercase(Locale.US)
+
+    val filtered = allExpenses.filter { item ->
+        // 1. Date / Period check
+        val matchesDate = if (dateBounds != null) {
+            item.timestamp in dateBounds.first..dateBounds.second
+        } else {
+            headerMonth == null || monthOf(item.timestamp) == headerMonth
+        }
+        if (!matchesDate) return@filter false
+
+        // 2. Transaction Type check
+        val matchesType = when (filterState.typeFilter) {
+            TransactionTypeFilter.ALL -> true
+            TransactionTypeFilter.EXPENSE_ONLY -> !item.isIncome
+            TransactionTypeFilter.INCOME_ONLY -> item.isIncome
+        }
+        if (!matchesType) return@filter false
+
+        // 3. Category check
+        val matchesCategory = selectedCategory.equals("All", ignoreCase = true) ||
+            item.category.equals(selectedCategory, ignoreCase = true)
+        if (!matchesCategory) return@filter false
+
+        // 4. Payment Method check
+        val resolvedMethod = item.resolvedPaymentMethod()
+        val matchesPayment = filterState.paymentMethod.equals("All", ignoreCase = true) ||
+            resolvedMethod.equals(filterState.paymentMethod, ignoreCase = true)
+        if (!matchesPayment) return@filter false
+
+        // 5. Search query check
+        if (q.isBlank()) {
+            true
+        } else {
+            val amtPlain = String.format(Locale.US, "%.2f", item.amount)
+            item.merchant.lowercase(Locale.US).contains(q) ||
+                item.notes.lowercase(Locale.US).contains(q) ||
+                item.category.lowercase(Locale.US).contains(q) ||
+                resolvedMethod.lowercase(Locale.US).contains(q) ||
+                item.source.lowercase(Locale.US).contains(q) ||
+                amtPlain.contains(q)
+        }
+    }
+
+    return when (filterState.sortOption) {
+        TransactionSortOption.DATE_DESC -> filtered.sortedWith(
+            compareByDescending<Expense> { it.timestamp }.thenByDescending { it.id }
+        )
+        TransactionSortOption.DATE_ASC -> filtered.sortedWith(
+            compareBy<Expense> { it.timestamp }.thenBy { it.id }
+        )
+        TransactionSortOption.AMOUNT_DESC -> filtered.sortedWith(
+            compareByDescending<Expense> { it.amount }.thenByDescending { it.timestamp }
+        )
+        TransactionSortOption.AMOUNT_ASC -> filtered.sortedWith(
+            compareBy<Expense> { it.amount }.thenByDescending { it.timestamp }
+        )
+    }
+}
+
+private fun sanitizeDecimalInput(raw: String): String {
+    val normalized = raw.replace(',', '.')
+    val sb = StringBuilder()
+    var hasDot = false
+    var decimals = 0
+    for (ch in normalized) {
+        if (ch.isDigit()) {
+            if (hasDot) {
+                if (decimals < 2) {
+                    sb.append(ch)
+                    decimals++
+                }
+            } else if (sb.length < 9) {
+                sb.append(ch)
+            }
+        } else if (ch == '.' && !hasDot) {
+            if (sb.isEmpty()) sb.append('0')
+            sb.append('.')
+            hasDot = true
+        }
+    }
+    return sb.toString()
+}
+
+private fun localDateToUtcMillis(date: LocalDate): Long =
+    date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+private fun utcMillisToLocalDate(millis: Long): LocalDate =
+    Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+
+/**
+ * Search Bar + Sort Dropdown + Filter Button + Active Filter Summary Chips
+ */
+@Composable
+fun TransactionSearchAndFilterBar(
+    filterState: TransactionFilterState,
+    onSearchChange: (String) -> Unit,
+    onSortChange: (TransactionSortOption) -> Unit,
+    onOpenFilterSheet: () -> Unit,
+    onClearPaymentFilter: () -> Unit,
+    onClearTypeFilter: () -> Unit,
+    onClearDateFilter: () -> Unit,
+    onResetAll: () -> Unit
+) {
+    val colors = SpendTheme.colors
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Search Field
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(SpendRadius.md),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.cardBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = SpendIcons.Search,
+                        contentDescription = "Search",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (filterState.searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search shop, notes, RM...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = filterState.searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(colors.brandPrimary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (filterState.searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceSubtle)
+                                .clickable { onSearchChange("") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = SpendIcons.Close,
+                                contentDescription = "Clear search",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Sort Button + Dropdown
+            Box {
+                val isNonDefaultSort = filterState.sortOption != TransactionSortOption.DATE_DESC
+                Surface(
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    color = if (isNonDefaultSort) colors.accentLavender else colors.surfaceCard,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isNonDefaultSort) colors.brandPrimary else colors.cardBorder
+                    ),
+                    modifier = Modifier
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(SpendRadius.md))
+                        .clickable { sortMenuExpanded = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = SpendIcons.Sort,
+                            contentDescription = "Sort transactions",
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = filterState.sortOption.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false }
+                ) {
+                    TransactionSortOption.values().forEach { option ->
+                        val selected = filterState.sortOption == option
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = option.label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) colors.brandPrimary else colors.textPrimary
+                                )
+                            },
+                            trailingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = SpendIcons.Check,
+                                        contentDescription = null,
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                sortMenuExpanded = false
+                                onSortChange(option)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Filter Button with Active Count Badge
+            val activeCount = filterState.activeFilterCount
+            Surface(
+                shape = RoundedCornerShape(SpendRadius.md),
+                color = if (activeCount > 0) colors.brandPrimary else colors.surfaceCard,
+                border = BorderStroke(
+                    1.dp,
+                    if (activeCount > 0) colors.brandPrimary else colors.cardBorder
+                ),
+                modifier = Modifier
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(SpendRadius.md))
+                    .clickable { onOpenFilterSheet() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    val fg = if (activeCount > 0) {
+                        if (colors.isDark) Color(0xFF1A0942) else Color.White
+                    } else {
+                        colors.brandPrimary
+                    }
+                    Icon(
+                        imageVector = SpendIcons.Filter,
+                        contentDescription = "Filters",
+                        tint = fg,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (activeCount > 0) {
+                        Text(
+                            text = activeCount.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = fg
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active Filter Summary Pills (when Payment Method, Type, or Date Range filter is active)
+        val dateChipLabel = filterState.dateRangeLabel()
+        if (filterState.activeFilterCount > 0) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (filterState.typeFilter != TransactionTypeFilter.ALL) {
+                    item(key = "active_type") {
+                        ActiveFilterPill(
+                            label = filterState.typeFilter.label,
+                            onRemove = onClearTypeFilter
+                        )
+                    }
+                }
+                if (!filterState.paymentMethod.equals("All", ignoreCase = true)) {
+                    item(key = "active_method") {
+                        ActiveFilterPill(
+                            label = filterState.paymentMethod,
+                            onRemove = onClearPaymentFilter
+                        )
+                    }
+                }
+                if (dateChipLabel != null) {
+                    item(key = "active_date") {
+                        ActiveFilterPill(
+                            label = dateChipLabel,
+                            onRemove = onClearDateFilter
+                        )
+                    }
+                }
+                item(key = "clear_all_filters") {
+                    Text(
+                        text = "Reset all",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.brandSecondary,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .clickable { onResetAll() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveFilterPill(label: String, onRemove: () -> Unit) {
+    val colors = SpendTheme.colors
+    Surface(
+        shape = RoundedCornerShape(SpendRadius.pill),
+        color = colors.accentLavender,
+        modifier = Modifier
+            .clip(RoundedCornerShape(SpendRadius.pill))
+            .clickable { onRemove() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.brandPrimary
+            )
+            Icon(
+                imageVector = SpendIcons.Close,
+                contentDescription = "Remove $label filter",
+                tint = colors.brandPrimary,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Multi-Filter & Sort Modal Bottom Sheet (Category, Payment Method, Type, Date Range, Sort)
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TransactionFilterSheet(
+    currentFilter: TransactionFilterState,
+    selectedCategory: String,
+    availableCategories: List<String>,
+    availablePaymentMethods: List<String>,
+    onApply: (TransactionFilterState, String) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SpendTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var draftCategory by remember(selectedCategory) { mutableStateOf(selectedCategory) }
+    var draftPayment by remember(currentFilter) { mutableStateOf(currentFilter.paymentMethod) }
+    var draftType by remember(currentFilter) { mutableStateOf(currentFilter.typeFilter) }
+    var draftDatePreset by remember(currentFilter) { mutableStateOf(currentFilter.datePreset) }
+    var draftStartDate by remember(currentFilter) {
+        mutableStateOf(currentFilter.customStartDate ?: LocalDate.now().minusDays(7))
+    }
+    var draftEndDate by remember(currentFilter) {
+        mutableStateOf(currentFilter.customEndDate ?: LocalDate.now())
+    }
+    var draftSort by remember(currentFilter) { mutableStateOf(currentFilter.sortOption) }
+
+    var pickingStartDate by remember { mutableStateOf(false) }
+    var pickingEndDate by remember { mutableStateOf(false) }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.US) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceCard,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Filter & Sort",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                TextButton(onClick = {
+                    onReset()
+                    onDismiss()
+                }) {
+                    Text("Reset All", color = colors.brandSecondary)
+                }
+            }
+
+            // 1. Transaction Type
+            FilterSectionBlock(title = "Transaction Type") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TransactionTypeFilter.values().forEach { tf ->
+                        SelectablePill(
+                            label = tf.label,
+                            selected = draftType == tf,
+                            onClick = { draftType = tf },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 2. Date Range
+            FilterSectionBlock(title = "Date Range") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DateRangePreset.values().forEach { preset ->
+                        SelectablePill(
+                            label = preset.label,
+                            selected = draftDatePreset == preset,
+                            onClick = { draftDatePreset = preset }
+                        )
+                    }
+                }
+
+                if (draftDatePreset == DateRangePreset.CUSTOM) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DateFieldTile(
+                            modifier = Modifier.weight(1f),
+                            caption = "From",
+                            value = draftStartDate.format(dateFmt),
+                            onClick = { pickingStartDate = true }
+                        )
+                        DateFieldTile(
+                            modifier = Modifier.weight(1f),
+                            caption = "To",
+                            value = draftEndDate.format(dateFmt),
+                            onClick = { pickingEndDate = true }
+                        )
+                    }
+                }
+            }
+
+            // 3. Payment Method
+            FilterSectionBlock(title = "Payment Method") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val methods = remember(availablePaymentMethods) {
+                        listOf("All") + availablePaymentMethods
+                    }
+                    methods.forEach { method ->
+                        SelectablePill(
+                            label = method,
+                            selected = draftPayment.equals(method, ignoreCase = true),
+                            onClick = { draftPayment = method }
+                        )
+                    }
+                }
+            }
+
+            // 4. Category
+            FilterSectionBlock(title = "Category") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    availableCategories.forEach { cat ->
+                        CategoryChip(
+                            label = cat,
+                            selected = draftCategory.equals(cat, ignoreCase = true),
+                            onClick = { draftCategory = cat }
+                        )
+                    }
+                }
+            }
+
+            // 5. Sort Order
+            FilterSectionBlock(title = "Sort By") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TransactionSortOption.values().forEach { opt ->
+                        SelectablePill(
+                            label = opt.label,
+                            selected = draftSort == opt,
+                            onClick = { draftSort = opt }
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val updated = currentFilter.copy(
+                        paymentMethod = draftPayment,
+                        typeFilter = draftType,
+                        datePreset = draftDatePreset,
+                        customStartDate = if (draftDatePreset == DateRangePreset.CUSTOM) draftStartDate else null,
+                        customEndDate = if (draftDatePreset == DateRangePreset.CUSTOM) draftEndDate else null,
+                        sortOption = draftSort
+                    )
+                    onApply(updated, draftCategory)
+                    onDismiss()
+                },
+                shape = RoundedCornerShape(SpendRadius.md),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Text(
+                    text = "Apply Filters",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    if (pickingStartDate) {
+        FintechDatePickerModal(
+            initialDate = draftStartDate,
+            onDateSelected = { chosen ->
+                draftStartDate = chosen
+                if (chosen.isAfter(draftEndDate)) draftEndDate = chosen
+                pickingStartDate = false
+            },
+            onDismiss = { pickingStartDate = false }
+        )
+    }
+
+    if (pickingEndDate) {
+        FintechDatePickerModal(
+            initialDate = draftEndDate,
+            onDateSelected = { chosen ->
+                draftEndDate = chosen
+                if (chosen.isBefore(draftStartDate)) draftStartDate = chosen
+                pickingEndDate = false
+            },
+            onDismiss = { pickingEndDate = false }
+        )
+    }
+}
+
+@Composable
+private fun FilterSectionBlock(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = SpendTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.textSecondary
+        )
+        content()
+    }
+}
+
+@Composable
+private fun SelectablePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = SpendTheme.colors
+    val bg = if (selected) colors.brandPrimary else colors.surfaceSubtle
+    val fg = if (selected) {
+        if (colors.isDark) Color(0xFF1A0942) else Color.White
+    } else {
+        colors.textPrimary
+    }
+
+    Surface(
+        shape = RoundedCornerShape(SpendRadius.pill),
+        color = bg,
+        modifier = modifier
+            .clip(RoundedCornerShape(SpendRadius.pill))
+            .clickable { onClick() }
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DateFieldTile(
+    modifier: Modifier = Modifier,
+    caption: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    val colors = SpendTheme.colors
+    Surface(
+        shape = RoundedCornerShape(SpendRadius.md),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.cardBorder),
+        modifier = modifier
+            .clip(RoundedCornerShape(SpendRadius.md))
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = SpendIcons.Calendar,
+                contentDescription = caption,
+                tint = colors.brandPrimary,
+                modifier = Modifier.size(17.dp)
+            )
+            Column {
+                Text(
+                    text = caption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Modern Fintech Full-Screen Add & Edit Transaction Screen
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TransactionEditorDialog(
+    db: ExpenseDb,
+    categories: List<CategoryItem>,
+    allExpenses: List<Expense>,
+    existingTransaction: Expense? = null,
+    defaultCategory: String = "Food",
+    onRequestDelete: ((Expense) -> Unit)? = null,
+    onSaved: (Expense) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = SpendTheme.colors
+    val zone = remember { ZoneId.systemDefault() }
+    val isEditing = existingTransaction != null
+
+    var isIncome by remember(existingTransaction) {
+        mutableStateOf(existingTransaction?.isIncome ?: false)
+    }
+    var amountText by remember(existingTransaction) {
+        mutableStateOf(
+            existingTransaction?.let { String.format(Locale.US, "%.2f", it.amount) } ?: ""
+        )
+    }
+    var description by remember(existingTransaction) {
+        mutableStateOf(existingTransaction?.merchant ?: "")
+    }
+    var selectedCategory by remember(existingTransaction, defaultCategory) {
+        mutableStateOf(
+            existingTransaction?.category
+                ?: if (!defaultCategory.equals("All", ignoreCase = true)) defaultCategory
+                else categories.firstOrNull()?.name ?: "Food"
+        )
+    }
+    var selectedPaymentMethod by remember(existingTransaction) {
+        mutableStateOf(
+            existingTransaction?.resolvedPaymentMethod() ?: "MAE QR"
+        )
+    }
+    val initialDateTime = remember(existingTransaction) {
+        val ts = existingTransaction?.timestamp ?: System.currentTimeMillis()
+        Instant.ofEpochMilli(ts).atZone(zone)
+    }
+    var selectedDate by remember(existingTransaction) {
+        mutableStateOf(initialDateTime.toLocalDate())
+    }
+    var selectedTime by remember(existingTransaction) {
+        mutableStateOf(initialDateTime.toLocalTime().withSecond(0).withNano(0))
+    }
+    var notes by remember(existingTransaction) {
+        mutableStateOf(existingTransaction?.notes ?: "")
+    }
+
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+    var showNewCategoryPrompt by remember { mutableStateOf(false) }
+    var showCustomMethodPrompt by remember { mutableStateOf(false) }
+
+    val amountFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(isEditing) {
+        if (!isEditing) {
+            runCatching { amountFocusRequester.requestFocus() }
+        }
+    }
+
+    // Recent distinct merchants for 1-tap auto-fill
+    val recentMerchants = remember(allExpenses, isIncome) {
+        val ignored = setOf(
+            "manual expense", "income", "mae qr payment", "shopeepay payment",
+            "samsung wallet", "samsung wallet qr", "maybank qr", "shopeepay qr"
+        )
+        allExpenses
+            .filter { it.isIncome == isIncome && it.merchant.trim().lowercase(Locale.US) !in ignored }
+            .distinctBy { it.merchant.trim().lowercase(Locale.US) }
+            .take(8)
+    }
+
+    val displayedCategories = remember(categories, isIncome, selectedCategory) {
+        val base = if (isIncome) {
+            val combined = mutableListOf<String>()
+            IncomePresetCategories.forEach { combined.add(it) }
+            categories.map { it.name }.forEach { name ->
+                if (combined.none { it.equals(name, ignoreCase = true) }) combined.add(name)
+            }
+            combined
+        } else {
+            categories.map { it.name }.toMutableList()
+        }
+        if (selectedCategory.isNotBlank() && base.none { it.equals(selectedCategory, ignoreCase = true) }) {
+            base.add(0, selectedCategory)
+        }
+        base
+    }
+
+    val displayedPaymentMethods = remember(selectedPaymentMethod) {
+        val base = DefaultPaymentMethods.toMutableList()
+        if (selectedPaymentMethod.isNotBlank() && base.none { it.equals(selectedPaymentMethod, ignoreCase = true) }) {
+            base.add(0, selectedPaymentMethod)
+        }
+        base
+    }
+
+    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
+    val canSave = parsedAmount > 0.0
+    val accentColor = if (isIncome) colors.success else colors.brandPrimary
+    val accentContainer = if (isIncome) colors.successContainer else colors.accentLavender
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, dd MMM yyyy", Locale.US) }
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("hh:mm a", Locale.US) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = true
+        )
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.background
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                // Top App Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable { onDismiss() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = SpendIcons.Close,
+                                contentDescription = "Close",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (isEditing) "Edit Transaction" else "New Transaction",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+
+                    if (isEditing && existingTransaction != null && onRequestDelete != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.dangerContainer,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    onDismiss()
+                                    onRequestDelete(existingTransaction)
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = SpendIcons.Trash,
+                                    contentDescription = "Delete transaction",
+                                    tint = colors.danger,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.size(40.dp))
+                    }
+                }
+
+                // Scrollable Form Content
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 1. Income / Expense Segmented Control
+                    Surface(
+                        shape = RoundedCornerShape(SpendRadius.pill),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SegmentedTypeTab(
+                                modifier = Modifier.weight(1f),
+                                label = "Expense",
+                                icon = SpendIcons.TrendDown,
+                                selected = !isIncome,
+                                activeColor = colors.brandPrimary,
+                                onClick = {
+                                    if (isIncome) {
+                                        isIncome = false
+                                        if (selectedCategory in IncomePresetCategories && !selectedCategory.equals("Other", true)) {
+                                            selectedCategory = categories.firstOrNull()?.name ?: "Food"
+                                        }
+                                    }
+                                }
+                            )
+                            SegmentedTypeTab(
+                                modifier = Modifier.weight(1f),
+                                label = "Income",
+                                icon = SpendIcons.TrendUp,
+                                selected = isIncome,
+                                activeColor = colors.success,
+                                onClick = {
+                                    if (!isIncome) {
+                                        isIncome = true
+                                        selectedCategory = "Salary"
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    // 2. Hero Large Typography Amount Input Card
+                    FintechSurfaceCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
+                        Text(
+                            text = if (isIncome) "AMOUNT RECEIVED" else "AMOUNT SPENT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = accentContainer
+                            ) {
+                                Text(
+                                    text = ThemePreferences.currencySymbol,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (amountText.isEmpty()) {
+                                    Text(
+                                        text = "0.00",
+                                        style = MaterialTheme.typography.displayLarge,
+                                        color = colors.textSecondary.copy(alpha = 0.38f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = amountText,
+                                    onValueChange = { amountText = sanitizeDecimalInput(it) },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.displayLarge.copy(
+                                        color = accentColor
+                                    ),
+                                    cursorBrush = SolidColor(accentColor),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(amountFocusRequester)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Fast Denomination Chips
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf(5, 10, 20, 50, 100)) { addVal ->
+                                Surface(
+                                    shape = RoundedCornerShape(SpendRadius.pill),
+                                    color = colors.surfaceSubtle,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(SpendRadius.pill))
+                                        .clickable {
+                                            val next = (amountText.toDoubleOrNull() ?: 0.0) + addVal
+                                            amountText = String.format(Locale.US, "%.2f", next)
+                                        }
+                                ) {
+                                    Text(
+                                        text = "+$addVal",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.brandPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            if (amountText.isNotEmpty()) {
+                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(SpendRadius.pill),
+                                        color = colors.dangerContainer,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(SpendRadius.pill))
+                                            .clickable { amountText = "" }
+                                    ) {
+                                        Text(
+                                            text = "Clear",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.danger,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Description / Merchant + Smart Suggestions
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = if (isIncome) "Income Source / Description" else "Merchant / Description",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { next ->
+                                description = next
+                                if (!isEditing && !isIncome && next.length >= 3) {
+                                    val suggested = TransactionParser.suggestCategory(next, "")
+                                    if (!suggested.equals("Other", ignoreCase = true)) {
+                                        selectedCategory = suggested
+                                    }
+                                }
+                            },
+                            placeholder = {
+                                Text(
+                                    if (isIncome) "e.g. Monthly Salary, Grab Refund"
+                                    else "e.g. Nasi Kandar Pelita, Zus Coffee"
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(SpendRadius.md),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Next
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (recentMerchants.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Recent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(recentMerchants, key = { it.id }) { sample ->
+                                    Surface(
+                                        shape = RoundedCornerShape(SpendRadius.pill),
+                                        color = colors.surfaceSubtle,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(SpendRadius.pill))
+                                            .clickable {
+                                                description = sample.merchant
+                                                selectedCategory = sample.category
+                                                selectedPaymentMethod = sample.resolvedPaymentMethod()
+                                            }
+                                    ) {
+                                        Text(
+                                            text = sample.merchant,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Category Selection
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Category",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "+ Custom",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.brandSecondary,
+                                modifier = Modifier.clickable { showNewCategoryPrompt = true }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            displayedCategories.forEach { catName ->
+                                CategoryChip(
+                                    label = catName,
+                                    selected = selectedCategory.equals(catName, ignoreCase = true),
+                                    onClick = { selectedCategory = catName }
+                                )
+                            }
+                        }
+                    }
+
+                    // 5. Payment Method Selection
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = SpendIcons.CreditCard,
+                                    contentDescription = null,
+                                    tint = colors.brandPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = "Payment Method",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            Text(
+                                text = "+ Other",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.brandSecondary,
+                                modifier = Modifier.clickable { showCustomMethodPrompt = true }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            displayedPaymentMethods.forEach { method ->
+                                SelectablePill(
+                                    label = method,
+                                    selected = selectedPaymentMethod.equals(method, ignoreCase = true),
+                                    onClick = { selectedPaymentMethod = method }
+                                )
+                            }
+                        }
+                    }
+
+                    // 6. Date & Time Selection
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Date & Time",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val today = LocalDate.now(zone)
+                                Text(
+                                    text = "Today",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selectedDate == today) colors.brandPrimary else colors.textSecondary,
+                                    modifier = Modifier.clickable { selectedDate = today }
+                                )
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary
+                                )
+                                Text(
+                                    text = "Yesterday",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selectedDate == today.minusDays(1)) colors.brandPrimary else colors.textSecondary,
+                                    modifier = Modifier.clickable { selectedDate = today.minusDays(1) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DateFieldTile(
+                                modifier = Modifier.weight(1.2f),
+                                caption = "Date",
+                                value = selectedDate.format(dateFormatter),
+                                onClick = { showDatePicker = true }
+                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(SpendRadius.md),
+                                color = colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .weight(0.85f)
+                                    .clip(RoundedCornerShape(SpendRadius.md))
+                                    .clickable { showTimePicker = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = SpendIcons.Clock,
+                                        contentDescription = "Time",
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Time",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                        Text(
+                                            text = selectedTime.format(timeFormatter),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 7. Notes
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = SpendIcons.Notes,
+                                contentDescription = null,
+                                tint = colors.brandPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "Notes (Optional)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = notes,
+                            onValueChange = { notes = it },
+                            placeholder = { Text("Add receipt details, items, or memo...") },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(SpendRadius.md),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                // Sticky Bottom Save Bar
+                Surface(
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Button(
+                            enabled = canSave,
+                            onClick = {
+                                val chosenTimestamp = ZonedDateTime.of(selectedDate, selectedTime, zone)
+                                    .toInstant()
+                                    .toEpochMilli()
+                                val cleanMerchant = description.trim().ifBlank {
+                                    if (isIncome) selectedCategory.ifBlank { "Income" } else "Manual Expense"
+                                }
+                                val cleanMethod = selectedPaymentMethod.trim().ifBlank { "Manual" }
+
+                                if (isEditing && existingTransaction != null) {
+                                    val updated = db.updateTransaction(
+                                        expenseId = existingTransaction.id,
+                                        amount = parsedAmount,
+                                        merchant = cleanMerchant,
+                                        category = selectedCategory,
+                                        isIncome = isIncome,
+                                        paymentMethod = cleanMethod,
+                                        timestamp = chosenTimestamp,
+                                        notes = notes
+                                    )
+                                    if (updated != null) onSaved(updated)
+                                    onDismiss()
+                                } else {
+                                    val saved = db.insertIfNotDuplicate(
+                                        Expense(
+                                            amount = parsedAmount,
+                                            merchant = cleanMerchant,
+                                            source = "Manual ($cleanMethod)",
+                                            pkg = "manual",
+                                            timestamp = chosenTimestamp,
+                                            category = selectedCategory,
+                                            isIncome = isIncome,
+                                            paymentMethod = cleanMethod,
+                                            notes = notes.trim()
+                                        ),
+                                        bypassDedup = true
+                                    )
+                                    if (saved != null) {
+                                        if (!saved.isIncome) {
+                                            QrPromptHelper.showExpenseLoggedNotification(context, saved)
+                                        }
+                                        onSaved(saved)
+                                    }
+                                    onDismiss()
+                                }
+                            },
+                            shape = RoundedCornerShape(SpendRadius.md),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accentColor
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                        ) {
+                            Icon(
+                                imageVector = SpendIcons.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    isEditing -> "Save Changes"
+                                    isIncome -> "Save Income"
+                                    else -> "Save Expense"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        FintechDatePickerModal(
+            initialDate = selectedDate,
+            onDateSelected = {
+                selectedDate = it
+                showDatePicker = false
+            },
+            onDismiss = { showDatePicker = false }
+        )
+    }
+
+    if (showTimePicker) {
+        val timeState = rememberTimePickerState(
+            initialHour = selectedTime.hour,
+            initialMinute = selectedTime.minute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("Select Time") },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = timeState)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    selectedTime = LocalTime.of(timeState.hour, timeState.minute)
+                    showTimePicker = false
+                }) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showNewCategoryPrompt) {
+        QuickTextPromptDialog(
+            title = "New Category",
+            label = "Category name (e.g. Coffee, Parking)",
+            onConfirm = { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank()) {
+                    db.addCategory(clean)
+                    selectedCategory = clean
+                }
+                showNewCategoryPrompt = false
+            },
+            onDismiss = { showNewCategoryPrompt = false }
+        )
+    }
+
+    if (showCustomMethodPrompt) {
+        QuickTextPromptDialog(
+            title = "Custom Payment Method",
+            label = "Method (e.g. GrabPay, Wise, RHB Card)",
+            onConfirm = { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank()) {
+                    selectedPaymentMethod = clean
+                }
+                showCustomMethodPrompt = false
+            },
+            onDismiss = { showCustomMethodPrompt = false }
+        )
+    }
+}
+
+@Composable
+private fun SegmentedTypeTab(
+    modifier: Modifier = Modifier,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    val colors = SpendTheme.colors
+    Surface(
+        shape = RoundedCornerShape(SpendRadius.pill),
+        color = if (selected) activeColor else Color.Transparent,
+        modifier = modifier
+            .clip(RoundedCornerShape(SpendRadius.pill))
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) Color.White else colors.textSecondary,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) Color.White else colors.textSecondary
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FintechDatePickerModal(
+    initialDate: LocalDate,
+    onDateSelected: (LocalDate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pickerState = rememberDatePickerState(
+        initialSelectedDateMillis = localDateToUtcMillis(initialDate)
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            Button(onClick = {
+                val millis = pickerState.selectedDateMillis
+                val chosen = if (millis != null) utcMillisToLocalDate(millis) else initialDate
+                onDateSelected(chosen)
+            }) {
+                Text("Select")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    ) {
+        DatePicker(state = pickerState)
+    }
+}
+
+@Composable
+private fun QuickTextPromptDialog(
+    title: String,
+    label: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(label) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+            )
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(value) }) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
