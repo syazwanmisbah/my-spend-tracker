@@ -1,44 +1,38 @@
 package com.personal.spendtracker
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import java.util.Locale
 
 @Composable
 fun DeleteDialog(target: Expense, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val colors = SpendTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete Transaction?") },
         text = {
             Text(
-                String.format(
-                    Locale.US,
-                    "Remove RM %.2f • %s (%s)?",
-                    target.amount,
-                    target.merchant,
-                    target.category
-                )
+                "Remove ${formatFintechMoney(target.amount, masked = false)} • ${target.merchant} (${target.category})?"
             )
         },
         confirmButton = {
             Button(
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
                 onClick = onConfirm
             ) {
-                Text("Delete")
+                Text("Delete", color = Color.White)
             }
         },
         dismissButton = {
@@ -57,40 +51,73 @@ fun CategorizeDialog(
     onEditDetails: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     var quickNewCat by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = { onDismiss() },
         title = {
-            Text("Categorise ${String.format(Locale.US, "RM %.2f", target.amount)}")
+            Text("Categorise ${formatFintechMoney(target.amount, masked = false)}")
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(target.merchant, fontWeight = FontWeight.Medium)
+                Text(
+                    text = target.merchant,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 240.dp),
+                    modifier = Modifier.heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(categories, key = { it.id }) { cat ->
                         val isCurrent = cat.name.equals(target.category, ignoreCase = true)
+                        val visual = CategoryPalette.resolve(cat.name, colors.isDark)
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isCurrent) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) colors.accentLavender else colors.surfaceSubtle,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     db.updateCategory(target.id, cat.name)
                                     onDismiss()
                                 }
                         ) {
-                            Text(
-                                text = if (isCurrent) "✓ ${cat.name}" else cat.name,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(visual.container),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = SpendIcons.forCategory(cat.name),
+                                        contentDescription = null,
+                                        tint = visual.tint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = cat.name,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isCurrent) colors.brandPrimary else colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isCurrent) {
+                                    Icon(
+                                        imageVector = SpendIcons.Check,
+                                        contentDescription = "Selected",
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -123,7 +150,7 @@ fun CategorizeDialog(
         },
         dismissButton = {
             TextButton(onClick = onEditDetails) {
-                Text("Edit amount / shop")
+                Text("Full Edit")
             }
         }
     )
@@ -203,86 +230,6 @@ fun CategoriesDialog(db: ExpenseDb, categories: List<CategoryItem>, onDismiss: (
 }
 
 @Composable
-fun AddExpenseDialog(
-    db: ExpenseDb,
-    categories: List<CategoryItem>,
-    selectedFilter: String,
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit
-) {
-    val context = LocalContext.current
-    var merchant by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var chosenCategory by remember {
-        mutableStateOf(
-            if (selectedFilter != "All") selectedFilter
-            else categories.firstOrNull()?.name ?: "Other"
-        )
-    }
-    AlertDialog(
-        onDismissRequest = { onDismiss() },
-        title = { Text("Add Manual Expense") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = merchant,
-                    onValueChange = { merchant = it },
-                    label = { Text("Merchant (e.g. Nasi Kandar)") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("Amount (RM)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
-                )
-                Text("Category:", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(categories, key = { it.id }) { cat ->
-                        CategoryChip(
-                            label = cat.name,
-                            selected = chosenCategory.equals(cat.name, ignoreCase = true),
-                            onClick = { chosenCategory = cat.name }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val amt = amountText.replace(",", ".").toDoubleOrNull()
-                if (amt != null && amt > 0) {
-                    val saved = db.insertIfNotDuplicate(
-                        Expense(
-                            amount = amt,
-                            merchant = merchant.trim().ifBlank { "Manual Expense" },
-                            source = "Manual Entry",
-                            pkg = "manual",
-                            timestamp = System.currentTimeMillis(),
-                            category = chosenCategory
-                        ),
-                        bypassDedup = true
-                    )
-                    if (saved != null) {
-                        QrPromptHelper.showExpenseLoggedNotification(context, saved)
-                        onSaved()
-                    }
-                    onDismiss()
-                }
-            }) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { onDismiss() }) {
-                Text("Cancel")
-            }
-        }
-    )
-}
-
-@Composable
 fun DebugDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var logs by remember { mutableStateOf(NotificationDebugLog.getAll(context)) }
@@ -341,49 +288,6 @@ fun DebugDialog(onDismiss: () -> Unit) {
                 }) {
                     Text("Clear")
                 }
-            }
-        }
-    )
-}
-
-@Composable
-fun EditExpenseDialog(db: ExpenseDb, target: Expense, onDismiss: () -> Unit) {
-    var merchant by remember { mutableStateOf(target.merchant) }
-    var amountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", target.amount)) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit Transaction") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = merchant,
-                    onValueChange = { merchant = it },
-                    label = { Text("Shop name") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("Amount (RM)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val amount = amountText.replace(",", ".").toDoubleOrNull()
-                if (amount != null && amount > 0 && merchant.isNotBlank()) {
-                    db.updateExpense(target.id, amount, merchant.trim())
-                    onDismiss()
-                }
-            }) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
             }
         }
     )
