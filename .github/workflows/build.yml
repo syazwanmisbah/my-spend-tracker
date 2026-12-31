@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,120 +18,144 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      - name: Verify preinstalled Android SDK
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            echo "sdk.dir=$ANDROID_HOME" > local.properties
+            if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+            fi
+          fi
 
       - name: Generate Android project structure
         run: |
           mkdir -p app/src/main/java/com/personal/spendtracker
-          cp MainActivity.kt app/src/main/java/com/personal/spendtracker/MainActivity.kt
-          cat << 'EOF' > settings.gradle.kts
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "MySpendTracker"
-          include(":app")
-          EOF
-          cat << 'EOF' > build.gradle.kts
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
-          EOF
-          cat << 'EOF' > gradle.properties
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          kotlin.code.style=official
-          android.nonTransitiveRClass=true
-          EOF
-          cat << 'EOF' > app/build.gradle.kts
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-          }
-          android {
-              namespace = "com.personal.spendtracker"
-              compileSdk = 34
-              defaultConfig {
-                  applicationId = "com.personal.spendtracker"
-                  minSdk = 26
-                  targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
-              buildFeatures {
-                  compose = true
-              }
-              composeOptions {
-                  kotlinCompilerExtensionVersion = "1.5.14"
-              }
-          }
-          dependencies {
-              implementation("androidx.core:core-ktx:1.13.1")
-              implementation("androidx.activity:activity-compose:1.9.1")
-              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
-              implementation("androidx.compose.ui:ui")
-              implementation("androidx.compose.foundation:foundation")
-              implementation("androidx.compose.material3:material3")
-          }
-          EOF
-          cat << 'EOF' > app/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <application
-                  android:allowBackup="true"
-                  android:label="My Spend Tracker"
-                  android:supportsRtl="true"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-                  <service
-                      android:name=".ExpenseNotificationService"
-                      android:exported="true"
-                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-                      <intent-filter>
-                          <action android:name="android.service.notification.NotificationListenerService" />
-                      </intent-filter>
-                  </service>
-                  <receiver
-                      android:name=".QrQuickReplyReceiver"
-                      android:exported="false" />
-              </application>
-          </manifest>
-          EOF
+          TARGET="app/src/main/java/com/personal/spendtracker/MainActivity.kt"
+          ROOT_KT=$(find . -maxdepth 1 -iname "*mainactivity*.kt*" | head -n 1)
+          if [ -n "$ROOT_KT" ]; then
+            cp "$ROOT_KT" "$TARGET"
+          elif [ ! -f "$TARGET" ]; then
+            ANY_KT=$(find . -maxdepth 6 -iname "*mainactivity*.kt*" | head -n 1)
+            if [ -n "$ANY_KT" ]; then
+              cp "$ANY_KT" "$TARGET"
+            else
+              echo "::error::MainActivity.kt was not found! Make sure MainActivity.kt is committed in your repo."
+              ls -la
+              exit 1
+            fi
+          fi
+
+          printf '%s\n' \
+            'pluginManagement {' \
+            '    repositories {' \
+            '        google()' \
+            '        mavenCentral()' \
+            '        gradlePluginPortal()' \
+            '    }' \
+            '}' \
+            'dependencyResolutionManagement {' \
+            '    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)' \
+            '    repositories {' \
+            '        google()' \
+            '        mavenCentral()' \
+            '    }' \
+            '}' \
+            'rootProject.name = "MySpendTracker"' \
+            'include(":app")' > settings.gradle.kts
+
+          printf '%s\n' \
+            'plugins {' \
+            '    id("com.android.application") version "8.5.2" apply false' \
+            '    id("org.jetbrains.kotlin.android") version "1.9.24" apply false' \
+            '}' > build.gradle.kts
+
+          printf '%s\n' \
+            'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8' \
+            'android.useAndroidX=true' \
+            'kotlin.code.style=official' \
+            'android.nonTransitiveRClass=true' > gradle.properties
+
+          printf '%s\n' \
+            'plugins {' \
+            '    id("com.android.application")' \
+            '    id("org.jetbrains.kotlin.android")' \
+            '}' \
+            'android {' \
+            '    namespace = "com.personal.spendtracker"' \
+            '    compileSdk = 34' \
+            '    defaultConfig {' \
+            '        applicationId = "com.personal.spendtracker"' \
+            '        minSdk = 26' \
+            '        targetSdk = 34' \
+            '        versionCode = 1' \
+            '        versionName = "1.0"' \
+            '    }' \
+            '    compileOptions {' \
+            '        sourceCompatibility = JavaVersion.VERSION_17' \
+            '        targetCompatibility = JavaVersion.VERSION_17' \
+            '    }' \
+            '    kotlinOptions {' \
+            '        jvmTarget = "17"' \
+            '    }' \
+            '    buildFeatures {' \
+            '        compose = true' \
+            '    }' \
+            '    composeOptions {' \
+            '        kotlinCompilerExtensionVersion = "1.5.14"' \
+            '    }' \
+            '}' \
+            'dependencies {' \
+            '    implementation("androidx.core:core-ktx:1.13.1")' \
+            '    implementation("androidx.activity:activity-compose:1.9.0")' \
+            '    implementation(platform("androidx.compose:compose-bom:2024.06.00"))' \
+            '    implementation("androidx.compose.ui:ui")' \
+            '    implementation("androidx.compose.ui:ui-text")' \
+            '    implementation("androidx.compose.foundation:foundation")' \
+            '    implementation("androidx.compose.material3:material3")' \
+            '}' > app/build.gradle.kts
+
+          RECEIVER_XML=""
+          if grep -q "QrQuickReplyReceiver" "$TARGET"; then
+            RECEIVER_XML='<receiver android:name=".QrQuickReplyReceiver" android:exported="false" />'
+          fi
+
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="utf-8"?>' \
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">' \
+            '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />' \
+            '    <application' \
+            '        android:allowBackup="true"' \
+            '        android:label="My Spend Tracker"' \
+            '        android:supportsRtl="true"' \
+            '        android:theme="@android:style/Theme.Material.Light.NoActionBar">' \
+            '        <activity' \
+            '            android:name=".MainActivity"' \
+            '            android:exported="true">' \
+            '            <intent-filter>' \
+            '                <action android:name="android.intent.action.MAIN" />' \
+            '                <category android:name="android.intent.category.LAUNCHER" />' \
+            '            </intent-filter>' \
+            '        </activity>' \
+            '        <service' \
+            '            android:name=".ExpenseNotificationService"' \
+            '            android:exported="true"' \
+            '            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">' \
+            '            <intent-filter>' \
+            '                <action android:name="android.service.notification.NotificationListenerService" />' \
+            '            </intent-filter>' \
+            '        </service>' \
+            "        $RECEIVER_XML" \
+            '    </application>' \
+            '</manifest>' > app/src/main/AndroidManifest.xml
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          validate-wrappers: false
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
