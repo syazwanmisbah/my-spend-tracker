@@ -28,6 +28,7 @@ object NotificationDebugLog {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_LOG_ALL, enabled).apply()
     }
 
+    @Synchronized
     fun markSeenIfNew(context: Context, key: String): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_SEEN, "")?.split(SEP)?.filter { it.isNotBlank() } ?: emptyList()
@@ -37,10 +38,13 @@ object NotificationDebugLog {
         return true
     }
 
+    @Synchronized
     fun add(context: Context, pkg: String, title: String, text: String, status: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val safeTitle = title.replace(SEP, " ")
+        val safeText = text.replace(SEP, " ")
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val entry = "[$time][$status] $pkg\nTitle: $title\nText: $text"
+        val entry = "[$time][$status] $pkg\nTitle: $safeTitle\nText: $safeText"
         val existing = prefs.getString(KEY_LOGS, "")?.split(SEP)?.filter { it.isNotBlank() } ?: emptyList()
         val updated = (listOf(entry) + existing).take(20).joinToString(SEP)
         prefs.edit().putString(KEY_LOGS, updated).apply()
@@ -73,24 +77,41 @@ class ExpenseNotificationService : NotificationListenerService() {
         } catch (_: Exception) {
             emptyArray()
         }
+        val now = System.currentTimeMillis()
         for (sbn in active) {
-            processNotification(sbn, allowPopups = false)
+            // Still prompt for blind QR alerts posted within the last 15 minutes if listener reconnected
+            val recentBlindQr = (now - sbn.postTime) in 0..900_000L
+            processNotification(
+                sbn = sbn,
+                allowLoggedPopup = false,
+                allowBlindQrPopup = recentBlindQr
+            )
         }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        processNotification(sbn, allowPopups = true)
+        processNotification(
+            sbn = sbn,
+            allowLoggedPopup = true,
+            allowBlindQrPopup = true
+        )
     }
 
-    private fun processNotification(sbn: StatusBarNotification?, allowPopups: Boolean) {
+    private fun processNotification(
+        sbn: StatusBarNotification?,
+        allowLoggedPopup: Boolean,
+        allowBlindQrPopup: Boolean
+    ) {
         if (sbn == null || sbn.packageName == packageName || sbn.isOngoing) return
+        val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
-        val extras = sbn.notification?.extras ?: return
+        val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        val tickerText = sbn.notification?.tickerText?.toString()?.trim().orEmpty()
+        val tickerText = notification.tickerText?.toString()?.trim().orEmpty()
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.joinToString(" ") { it.toString() }
             ?.trim()
@@ -106,23 +127,25 @@ class ExpenseNotificationService : NotificationListenerService() {
         }
         if (primaryText.isBlank() && title.isBlank()) return
 
-        val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
-        if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
-
         // 1. Blind QR payment prompt (MAE or ShopeePay via Samsung Wallet)
         val blindProvider = TransactionParser.detectBlindQrProvider(sbn.packageName, title, primaryText)
         if (blindProvider != null) {
+            if (!allowBlindQrPopup) return
+            val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
+            if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
+
             NotificationDebugLog.add(applicationContext, sbn.packageName, title, primaryText, "QR-PROMPT:$blindProvider")
-            if (allowPopups) {
-                val now = System.currentTimeMillis()
-                val recentlyAutoLogged = (now - lastAutoExpenseAt) <= 15_000L
-                if (!recentlyAutoLogged && (now - lastQrPromptAt) > 8_000L) {
-                    lastQrPromptAt = now
-                    QrPromptHelper.showPrompt(applicationContext, provider = blindProvider)
-                }
+            val now = System.currentTimeMillis()
+            val recentlyAutoLogged = (now - lastAutoExpenseAt) <= 15_000L
+            if (!recentlyAutoLogged && (now - lastQrPromptAt) > 8_000L) {
+                lastQrPromptAt = now
+                QrPromptHelper.showPrompt(applicationContext, provider = blindProvider)
             }
             return
         }
+
+        val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
+        if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
 
         // 2. Parse bank, wallet, or bill-payment notifications
         val parsedExpense = TransactionParser.parse(sbn.packageName, title, primaryText, sbn.postTime)
@@ -130,7 +153,7 @@ class ExpenseNotificationService : NotificationListenerService() {
                 TransactionParser.parse(sbn.packageName, title, normalText, sbn.postTime)
             } else null
 
-        // Never store private SMS / OTPs in Debug Log unless the SMS matched a bill payment
+        // Only log SMS notifications if they matched an actual bill payment
         val isSmsApp = sbn.packageName in NotificationDebugLog.smsPackages
         val shouldLogDebug = if (isSmsApp) {
             parsedExpense != null
@@ -140,7 +163,7 @@ class ExpenseNotificationService : NotificationListenerService() {
         }
 
         if (parsedExpense != null) {
-            val saved = ExpenseDb(applicationContext).insertIfNotDuplicate(parsedExpense)
+            val saved = ExpenseDb.getInstance(applicationContext).insertIfNotDuplicate(parsedExpense)
             if (shouldLogDebug) {
                 NotificationDebugLog.add(
                     applicationContext,
@@ -153,7 +176,7 @@ class ExpenseNotificationService : NotificationListenerService() {
             if (saved != null) {
                 lastAutoExpenseAt = System.currentTimeMillis()
                 QrPromptHelper.cancelActivePrompt(applicationContext)
-                if (allowPopups) {
+                if (allowLoggedPopup) {
                     QrPromptHelper.showExpenseLoggedNotification(applicationContext, saved)
                 }
             }
