@@ -136,7 +136,10 @@ object QrPromptHelper {
         val builder = NotificationCompat.Builder(context, LOGGED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle("Logged $amtFormatted • ${expense.merchant}")
-            .setContentText("Category: ${expense.category} (${expense.source}) • Tap to change")
+            .setContentText(
+                db.budgetWarning(expense.category)
+                    ?: "Category: ${expense.category} (${expense.source}) • Tap to change"
+            )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(contentPending)
             .setAutoCancel(true)
@@ -283,7 +286,7 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
         val confirm = NotificationCompat.Builder(context, QrPromptHelper.LOGGED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle(title)
-            .setContentText("Category: $category")
+            .setContentText(ExpenseDb(context).budgetWarning(category) ?: "Category: $category")
             .setTimeoutAfter(2200L)
             .setAutoCancel(true)
             .build()
