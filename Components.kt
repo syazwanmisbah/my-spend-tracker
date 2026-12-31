@@ -57,6 +57,7 @@ data class QuickActionSpec(
 @Composable
 fun DashboardHeroHeader(
     month: YearMonth?,
+    dateRangeOverrideLabel: String? = null,
     canGoForward: Boolean,
     heroSpending: Double,
     selectedCategory: String,
@@ -72,7 +73,6 @@ fun DashboardHeroHeader(
     val colors = SpendTheme.colors
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Brand & Live Controls Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -125,9 +125,7 @@ fun DashboardHeroHeader(
             }
         }
 
-        // Purple Fintech Hero Card
         FintechHeroCard(modifier = Modifier.fillMaxWidth()) {
-            // Period Selector & All-Time Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -155,7 +153,9 @@ fun DashboardHeroHeader(
                         }
 
                         Text(
-                            text = month?.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US)) ?: "All Time",
+                            text = dateRangeOverrideLabel
+                                ?: month?.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))
+                                ?: "All Time",
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.onHeroPrimary,
                             modifier = Modifier.padding(horizontal = 6.dp)
@@ -182,15 +182,23 @@ fun DashboardHeroHeader(
 
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.pill),
-                    color = if (month == null) Color.White else Color.White.copy(alpha = 0.16f),
+                    color = if (month == null && dateRangeOverrideLabel == null) {
+                        Color.White
+                    } else {
+                        Color.White.copy(alpha = 0.16f)
+                    },
                     modifier = Modifier
                         .clip(RoundedCornerShape(SpendRadius.pill))
                         .clickable { onToggleAllTime() }
                 ) {
                     Text(
-                        text = if (month == null) "This Month" else "All Time",
+                        text = if (month == null && dateRangeOverrideLabel == null) "This Month" else "All Time",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (month == null) BrandPalette.DeepPurple else colors.onHeroPrimary,
+                        color = if (month == null && dateRangeOverrideLabel == null) {
+                            BrandPalette.DeepPurple
+                        } else {
+                            colors.onHeroPrimary
+                        },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
@@ -570,7 +578,7 @@ fun QuickActionsRow(actions: List<QuickActionSpec>) {
 }
 
 /**
- * D. Category Filter Chip (retains 3-arg signature used by Dialogs.kt)
+ * D. Category Filter Chip (retains 3-arg signature)
  */
 @Composable
 fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -614,7 +622,7 @@ fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * E. Redesigned Fintech Transaction Card with Swipe-to-Delete & Accessible Menu
+ * E. Fintech Transaction Card with Note Preview, Swipe-to-Delete & Accessible Menu
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -691,7 +699,7 @@ fun ExpenseCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(SpendRadius.card))
-                .clickable { onCategorize() },
+                .clickable { onEditDetails() },
             shape = RoundedCornerShape(SpendRadius.card),
             color = colors.surfaceCard,
             border = BorderStroke(1.dp, colors.cardBorder)
@@ -703,12 +711,13 @@ fun ExpenseCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Category Icon Badge
+                // Tapping icon badge opens quick 1-tap category picker
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(catVisual.container),
+                        .background(catVisual.container)
+                        .clickable { onCategorize() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -719,10 +728,9 @@ fun ExpenseCard(
                     )
                 }
 
-                // Merchant, Category Pill, Payment Method & Timestamp
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = item.merchant,
@@ -761,9 +769,18 @@ fun ExpenseCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    if (item.notes.isNotBlank()) {
+                        Text(
+                            text = item.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
-                // Right-Aligned Prominent Amount + Accessible Action Menu
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -801,6 +818,20 @@ fun ExpenseCard(
                             onDismissRequest = { menuExpanded = false }
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Edit transaction") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = SpendIcons.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEditDetails()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Change category") },
                                 leadingIcon = {
                                     Icon(
@@ -812,20 +843,6 @@ fun ExpenseCard(
                                 onClick = {
                                     menuExpanded = false
                                     onCategorize()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Edit amount & shop") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = SpendIcons.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onEditDetails()
                                 }
                             )
                             DropdownMenuItem(
@@ -855,6 +872,8 @@ fun ExpenseCard(
 fun EmptyTransactionsCard(
     selectedFilter: String,
     isAllTime: Boolean,
+    hasActiveFilters: Boolean = false,
+    onResetFilters: (() -> Unit)? = null,
     onAddClick: () -> Unit
 ) {
     val colors = SpendTheme.colors
@@ -876,7 +895,11 @@ fun EmptyTransactionsCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = SpendIcons.forCategory(selectedFilter),
+                    imageVector = if (hasActiveFilters) {
+                        SpendIcons.Search
+                    } else {
+                        SpendIcons.forCategory(selectedFilter)
+                    },
                     contentDescription = null,
                     tint = colors.brandPrimary,
                     modifier = Modifier.size(24.dp)
@@ -884,10 +907,10 @@ fun EmptyTransactionsCard(
             }
 
             Text(
-                text = if (selectedFilter.equals("All", ignoreCase = true)) {
-                    "No transactions yet"
-                } else {
-                    "No '$selectedFilter' transactions"
+                text = when {
+                    hasActiveFilters -> "No matching transactions"
+                    selectedFilter.equals("All", ignoreCase = true) -> "No transactions yet"
+                    else -> "No '$selectedFilter' transactions"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -895,10 +918,10 @@ fun EmptyTransactionsCard(
             )
 
             Text(
-                text = if (isAllTime) {
-                    "Make a card or QR payment for Auto-Listener to log it, or add one manually."
-                } else {
-                    "Nothing recorded for this month yet. Switch period or tap below to add one."
+                text = when {
+                    hasActiveFilters -> "Try adjusting your search query, payment method, or date range."
+                    isAllTime -> "Make a card or QR payment for Auto-Listener to log it, or add one manually."
+                    else -> "Nothing recorded for this month yet. Switch period or tap below to add one."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary
@@ -906,14 +929,20 @@ fun EmptyTransactionsCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            FilledTonalButton(onClick = onAddClick) {
-                Icon(
-                    imageVector = SpendIcons.Plus,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Add Transaction")
+            if (hasActiveFilters && onResetFilters != null) {
+                FilledTonalButton(onClick = onResetFilters) {
+                    Text("Clear Search & Filters")
+                }
+            } else {
+                FilledTonalButton(onClick = onAddClick) {
+                    Icon(
+                        imageVector = SpendIcons.Plus,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Transaction")
+                }
             }
         }
     }
