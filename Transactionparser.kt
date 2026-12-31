@@ -85,6 +85,36 @@ object TransactionParser {
         rxOpts
     )
 
+    // Word-boundary category matchers (evaluated in priority order on merchant name only)
+    private val catFoodDelivery = Regex(
+        """\b(?:grab\s*\*?\s*food|food\s*panda|shopee\s*food)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catGroceryDelivery = Regex(
+        """\b(?:grab\s*\*?\s*mart|panda\s*mart)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catGroceries = Regex(
+        """\b(?:lotus(?:'s|’s)?|jaya\s+grocer|village\s+grocer|99\s*speedmart|speedmart|kk\s+super(?:\s*mart)?|econsave|mydin|giant|aeon\s+big|nsk|hero\s*market|cold\s+storage|mercato|st\s+rosyam)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catFood = Regex(
+        """\b(?:family\s*mart|coffee\s*bot|coffee|kopi|cafe|kafe|mamak|nasi|restoran|restaurant|bistro|warung|gerai|medan\s+selera|kfc|mcdonald(?:'s|’s)?|mcd|burger\s+king|texas\s+chicken|a&w|subway|domino(?:'s|’s)?|pizza|burger|sushi|ramen|tealive|mixue|chagee|zus|gigi\s+coffee|starbucks|cbtl|kenangan|richiamo|old\s*town|oriental\s+kopi|secret\s+recipe|bakery|roti|baker(?:'s|’s)?\s+cottage|7-?eleven|mynews|cu\s+mart|food|makan|ayam|satay|cendol|laksa)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catBills = Regex(
+        """\b(?:unifi|bills?|tnb|tenaga\s+nasional|air\s+selangor|syabas|indah\s+water|iwk|maxis|hotlink|celcom|celcomdigi|mydigi|digi|u\s*mobile|yes\s+[45]g|time\s+dotcom|time\s+internet|astro|telekom|tm|ptptn|cuckoo|coway|ranhill|saj|sesb)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catTransport = Regex(
+        """\b(?:toll|rfid|anpr|justgo|plus\s+highway|shell|petronas|setel|petron|caltex|bhp|bhpetrol|grab|grabcar|grabexpress|airasia\s+ride|indrive|lalamove|rapid\s*kl|mrt|lrt|ktmb|komuter|klia\s+ekspres|parking|jomparking|flexiparking)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catShopping = Regex(
+        """\b(?:shopee|lazada|tiktok\s+shop|zalora|shein|taobao|parkson|sogo|isetan|aeon|guardian|watsons|caring\s+pharmacy|big\s+pharmacy|alpro|uniqlo|padini|brands\s+outlet|cotton\s+on|h&m|zara|decathlon|sports\s+direct|ikea|daiso|eco-?shop|ninso|popular|kinokuniya|senheng|senq|harvey\s+norman|machines|switch|courts|mr\.?\s*d\.?i\.?y|diy|mall)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun isSpayPromo(title: String, text: String): Boolean {
         val combined = "$title $text"
         return combined.contains("Activate", true) ||
@@ -152,19 +182,17 @@ object TransactionParser {
         return null
     }
 
-    fun suggestCategory(merchant: String, source: String): String {
-        val m = "$merchant $source".lowercase()
+    fun suggestCategory(merchant: String, @Suppress("UNUSED_PARAMETER") source: String): String {
+        val m = merchant.trim()
+        if (m.isBlank()) return "Other"
         return when {
-            listOf("toll", "rfid", "anpr", "justgo", "shell", "petronas", "petron", "caltex", "bhp", "grab", "rapidkl", "parking")
-                .any { m.contains(it) } -> "Transport"
-            listOf("unifi", "bill", "tnb", "air selangor", "syabas", "maxis", "celcom", "digi", "umobile", "u mobile", "astro", "tm ", "indah water")
-                .any { m.contains(it) } -> "Bills"
-            listOf("lotus", "jaya grocer", "village grocer", "99 speedmart", "speedmart", "kk super", "econsave", "mydin", "giant", "aeon big", "nsk")
-                .any { m.contains(it) } -> "Groceries"
-            listOf("familymart", "coffee", "kopi", "cafe", "mamak", "nasi", "restoran", "restaurant", "bistro", "kfc", "mcdonald", "tealive", "mixue", "zus", "gigi", "starbucks", "bakery", "7-eleven", "cu ", "food", "makan", "ayam", "burger", "pizza", "sushi")
-                .any { m.contains(it) } -> "Food"
-            listOf("shopee marketplace", "lazada", "parkson", "guardian", "watsons", "diy", "uniqlo", "padini", "daiso", "aeon", "mall")
-                .any { m.contains(it) } -> "Shopping"
+            catFoodDelivery.containsMatchIn(m) -> "Food"
+            catGroceryDelivery.containsMatchIn(m) -> "Groceries"
+            catGroceries.containsMatchIn(m) -> "Groceries"
+            catFood.containsMatchIn(m) -> "Food"
+            catBills.containsMatchIn(m) -> "Bills"
+            catTransport.containsMatchIn(m) -> "Transport"
+            catShopping.containsMatchIn(m) -> "Shopping"
             else -> "Other"
         }
     }
