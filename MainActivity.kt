@@ -18,7 +18,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val db = ExpenseDb(this)
+        val db = ExpenseDb.getInstance(this)
         val initialPickExpenseId = intent?.getLongExtra("pick_category_expense_id", -1L) ?: -1L
         intent?.removeExtra("pick_category_expense_id")
 
