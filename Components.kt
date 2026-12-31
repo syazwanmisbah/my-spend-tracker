@@ -17,8 +17,16 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun ExpenseCard(item: Expense, onEdit: () -> Unit, onDelete: () -> Unit) {
-    val sdf = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
+fun ExpenseCard(
+    item: Expense,
+    showYear: Boolean = false,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val sdf = remember(showYear) {
+        val pattern = if (showYear) "dd MMM yyyy, HH:mm" else "dd MMM, HH:mm"
+        SimpleDateFormat(pattern, Locale.getDefault())
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
