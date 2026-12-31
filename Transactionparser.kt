@@ -1,10 +1,5 @@
 package com.personal.spendtracker
 
-import java.util.Locale
-
-object TransactionParser {
-package com.personal.spendtracker
-
 object TransactionParser {
     val allowedPackages = setOf(
         "com.maybank2u.life",
@@ -21,7 +16,6 @@ object TransactionParser {
 
     private val rxOpts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 
-    // Maybank / MAE
     private val maeCard = Regex(
         """You(?:'ve|’ve|\s+have)\s+(?:just\s+)?spent\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+at\s+(.+?)(?:\s+with\s+your\b.*|$)""",
         rxOpts
@@ -40,7 +34,6 @@ object TransactionParser {
     )
     private val anyRmAmount = Regex("""(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
 
-    // Samsung Wallet (NFC cards + QR notifications that include RM/MYR)
     private val spayMerchantFirst = Regex(
         """^(.+?)\s+(?:MYR|RM)\s*([\d,]+(?:\.\d{1,2})?)$""",
         RegexOption.IGNORE_CASE
@@ -54,7 +47,6 @@ object TransactionParser {
         rxOpts
     )
 
-    // Shopee & ShopeePay (Malaysia)
     private val shopeePaidTo = Regex(
         """(?:You(?:'ve|’ve|\s+have)?\s+(?:successfully\s+|just\s+)?paid|Anda\s+telah\s+membayar)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\.|!|\s+via\b|\s+using\b|\s+with\b|\s+on\s+\d|\s+You\s+earned|\s+REF:|$)""",
         rxOpts
@@ -68,7 +60,6 @@ object TransactionParser {
         rxOpts
     )
 
-    // Touch 'n Go eWallet, JustGo, CIMB, SMS
     private val tngToll = Regex(
         """(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+was\s+deducted\s+via\s+RFID(?:\s+for\s+toll\s+payment)?""",
         rxOpts
@@ -95,7 +86,7 @@ object TransactionParser {
     )
 
     private fun isSpayPromo(title: String, text: String): Boolean {
-        val combined = "$title$text"
+        val combined = "$title $text"
         return combined.contains("Activate", true) ||
             combined.contains("Convenient", true) ||
             combined.contains("Promo", true) ||
@@ -111,13 +102,9 @@ object TransactionParser {
             combined.contains("OTP", true)
     }
 
-    /**
-     * Detects blind QR payment notifications (where Samsung Wallet or ShopeePay hides the RM amount)
-     * and returns the wallet label ("ShopeePay QR", "Maybank QR", or "Samsung Wallet QR").
-     */
     fun detectBlindQrProvider(pkg: String, title: String, text: String): String? {
         val cleanText = text.replace("\n", " ").trim()
-        val combined = "$title$cleanText"
+        val combined = "$title $cleanText"
 
         if (anyRmAmount.containsMatchIn(combined)) return null
 
@@ -166,7 +153,7 @@ object TransactionParser {
     }
 
     fun suggestCategory(merchant: String, source: String): String {
-        val m = "$merchant$source".lowercase(Locale.US)
+        val m = "$merchant $source".lowercase()
         return when {
             listOf("toll", "rfid", "anpr", "justgo", "shell", "petronas", "petron", "caltex", "bhp", "grab", "rapidkl", "parking")
                 .any { m.contains(it) } -> "Transport"
@@ -186,7 +173,7 @@ object TransactionParser {
         if (pkg !in allowedPackages || text.isBlank()) return null
 
         val cleanText = text.replace("\n", " ").replace(Regex("""\s+"""), " ").trim()
-        val combined = "$title$cleanText"
+        val combined = "$title $cleanText"
 
         return when (pkg) {
             "com.maybank2u.life", "my.com.maybank2u" -> {
@@ -253,7 +240,6 @@ object TransactionParser {
             }
 
             "com.shopee.my", "com.shopeepay.my" -> {
-                // Ignore top-ups, refunds, incoming transfers, unpaid reminders, and promos
                 val isNonExpense = combined.contains("topped up", true) ||
                     combined.contains("top-up successful", true) ||
                     combined.contains("top up successful", true) ||
@@ -276,7 +262,6 @@ object TransactionParser {
                     return make(it.groupValues[1], it.groupValues[2], "ShopeePay", pkg, timestamp)
                 }
 
-                // Fallback only when title explicitly confirms a completed payment and text isn't an ad
                 val explicitPayTitle = title.equals("Payment Successful", true) ||
                     title.equals("Bayaran Berjaya", true) ||
                     title.equals("ShopeePay Payment", true)
@@ -318,4 +303,49 @@ object TransactionParser {
                 null
             }
 
-            "com
+            "com.justgodigital" -> {
+                justGoToll.find(cleanText)?.let {
+                    make(it.groupValues[1], "ANPR Toll (${it.groupValues[2]})", "JustGo", pkg, timestamp)
+                }
+            }
+
+            "com.cimb.cimbocto" -> {
+                cimbQr.find(cleanText)?.let {
+                    return make(it.groupValues[1], it.groupValues[2], "CIMB OCTO QR", pkg, timestamp)
+                }
+                cimbAcct.find(cleanText)?.let {
+                    val recipient = it.groupValues[2]
+                    if (recipient.contains("Touch n Go", true)) return null
+                    return make(it.groupValues[1], recipient, "CIMB OCTO Transfer", pkg, timestamp)
+                }
+                null
+            }
+
+            "com.google.android.apps.messaging" -> {
+                smsBill.find(cleanText)?.let {
+                    make(it.groupValues[2], "${it.groupValues[1]} Bill", "SMS Receipt", pkg, timestamp)
+                }
+            }
+
+            else -> null
+        }
+    }
+
+    private fun make(raw: String, merchant: String, source: String, pkg: String, ts: Long): Expense? {
+        val amount = raw.replace(",", "").toDoubleOrNull() ?: return null
+        val cleanMerchant = merchant
+            .replace(Regex("""\*+"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '.', '-', ':')
+            .ifBlank { source }
+        val category = suggestCategory(cleanMerchant, source)
+        return Expense(
+            amount = amount,
+            merchant = cleanMerchant,
+            source = source,
+            pkg = pkg,
+            timestamp = ts,
+            category = category
+        )
+    }
+}
