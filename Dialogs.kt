@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.time.YearMonth
 
 @Composable
 fun DeleteDialog(target: Expense, onDismiss: () -> Unit, onConfirm: () -> Unit) {
@@ -72,7 +73,15 @@ fun CategorizeDialog(
                 ) {
                     items(categories, key = { it.id }) { cat ->
                         val isCurrent = cat.name.equals(target.category, ignoreCase = true)
-                        val visual = CategoryPalette.resolve(cat.name, colors.isDark)
+                        val visual = CategoryPalette.resolve(
+                            categoryName = cat.name,
+                            isDark = colors.isDark,
+                            explicitHex = cat.colorHex
+                        )
+                        val iconVec = SpendIcons.forCategory(
+                            categoryName = cat.name,
+                            explicitKey = cat.iconKey
+                        )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isCurrent) colors.accentLavender else colors.surfaceSubtle,
@@ -97,7 +106,7 @@ fun CategorizeDialog(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = SpendIcons.forCategory(cat.name),
+                                        imageVector = iconVec,
                                         contentDescription = null,
                                         tint = visual.tint,
                                         modifier = Modifier.size(16.dp)
@@ -157,75 +166,21 @@ fun CategorizeDialog(
 }
 
 @Composable
-fun CategoriesDialog(db: ExpenseDb, categories: List<CategoryItem>, onDismiss: () -> Unit) {
-    var newCatName by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = { onDismiss() },
-        title = { Text("Manage Categories") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Tap ★ to pin your top 2 categories as 1-tap notification buttons.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = newCatName,
-                        onValueChange = { newCatName = it },
-                        label = { Text("New category (e.g. Coffee)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(onClick = {
-                        if (db.addCategory(newCatName)) {
-                            newCatName = ""
-                        }
-                    }) {
-                        Text("Add")
-                    }
-                }
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 280.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(categories, key = { it.id }) { cat ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(cat.name, fontWeight = FontWeight.Medium)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = {
-                                        db.togglePinCategory(cat.id, cat.pinned)
-                                    }) {
-                                        Text(if (cat.pinned) "★ Pinned" else "☆ Pin")
-                                    }
-                                    if (!cat.name.equals("Other", ignoreCase = true)) {
-                                        TextButton(onClick = {
-                                            db.deleteCategory(cat.name)
-                                        }) {
-                                            Text("✕")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onDismiss() }) {
-                Text("Done")
-            }
-        }
+fun CategoriesDialog(
+    db: ExpenseDb,
+    categories: List<CategoryItem>,
+    allTransactions: List<Expense> = emptyList(),
+    referenceMonth: YearMonth = YearMonth.now(),
+    initialShowAllTime: Boolean = false,
+    onDismiss: () -> Unit
+) {
+    CategoriesManagementDialog(
+        db = db,
+        categories = categories,
+        allTransactions = allTransactions,
+        referenceMonth = referenceMonth,
+        initialShowAllTime = initialShowAllTime,
+        onDismiss = onDismiss
     )
 }
 
