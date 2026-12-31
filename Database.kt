@@ -126,7 +126,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         )
     }
 
-    // Strictly additive migration: keeps every existing record, category, pin, and budget intact
     private fun addVersion4Schema(db: SQLiteDatabase) {
         runCatching {
             db.execSQL("ALTER TABLE expenses ADD COLUMN is_income INTEGER NOT NULL DEFAULT 0")
@@ -152,8 +151,9 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
     private fun isGenericMerchant(merchant: String): Boolean {
         return merchant.trim().lowercase(Locale.US) in setOf(
-            "", "manual expense", "mae qr payment", "shopeepay payment", "samsung wallet",
-            "samsung wallet qr", "maybank", "maybank qr", "shopeepay", "shopeepay qr"
+            "", "income", "manual expense", "mae qr payment", "shopeepay payment",
+            "samsung wallet", "samsung wallet qr", "maybank", "maybank qr",
+            "shopeepay", "shopeepay qr"
         )
     }
 
@@ -182,6 +182,64 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         writableDatabase.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
         LiveSync.notifyDbChanged()
+    }
+
+    /**
+     * Updates all editable transaction fields while preserving original `pkg` and Auto-Listener
+     * `source` identifiers for backup/restore compatibility.
+     */
+    fun updateTransaction(
+        expenseId: Long,
+        amount: Double,
+        merchant: String,
+        category: String,
+        isIncome: Boolean,
+        paymentMethod: String,
+        timestamp: Long,
+        notes: String
+    ): Expense? = synchronized(DB_LOCK) {
+        if (expenseId <= 0L || amount <= 0.0) return null
+        val existing = getExpenseById(expenseId) ?: return null
+        val db = writableDatabase
+
+        val cleanMerchant = merchant.trim().ifBlank {
+            if (isIncome) "Income" else "Manual Expense"
+        }
+        val canonicalCategory = if (isIncome && category.trim().isBlank()) {
+            "Income"
+        } else {
+            ensureCategorySaved(db, category)
+        }
+        val cleanMethod = paymentMethod.trim()
+        val cleanNotes = notes.trim()
+
+        val updatedSource = if (
+            existing.pkg == "manual" &&
+            (existing.source.equals("Manual Entry", ignoreCase = true) ||
+                existing.source.startsWith("Manual (", ignoreCase = true)) &&
+            cleanMethod.isNotBlank()
+        ) {
+            "Manual ($cleanMethod)"
+        } else {
+            existing.source
+        }
+
+        val cv = ContentValues().apply {
+            put("amount", amount)
+            put("merchant", cleanMerchant)
+            put("source", updatedSource)
+            put("category", canonicalCategory)
+            put("is_income", if (isIncome) 1 else 0)
+            put("payment_method", cleanMethod)
+            put("timestamp", timestamp)
+            put("notes", cleanNotes)
+        }
+        db.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+        if (!isIncome) {
+            rememberCategory(db, cleanMerchant, canonicalCategory)
+        }
+        LiveSync.notifyDbChanged()
+        return getExpenseById(expenseId)
     }
 
     fun setBudget(categoryId: Long, budget: Double) = synchronized(DB_LOCK) {
@@ -272,6 +330,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             expense.pkg == "spay_qr_prompt" ||
                 (expense.pkg == "manual" &&
                     !expense.source.equals("Manual Entry", ignoreCase = true) &&
+                    !expense.source.startsWith("Manual (", ignoreCase = true) &&
                     expense.source.contains("QR", ignoreCase = true))
             )
     }
@@ -369,7 +428,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 SELECT id, merchant, source, category FROM expenses
                 WHERE is_income = 0
                   AND ABS(amount - ?) < 0.005
-                  AND (pkg = 'spay_qr_prompt' OR (pkg = 'manual' AND source LIKE '%QR%'))
+                  AND (pkg = 'spay_qr_prompt' OR (pkg = 'manual' AND source NOT LIKE 'Manual (%' AND source LIKE '%QR%'))
                   AND (ABS(timestamp - ?) <= 300000 OR ABS(timestamp - ?) <= 300000)
                 ORDER BY ABS(timestamp - ?) ASC
                 """.trimIndent(),
@@ -441,6 +500,12 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             ensureCategorySaved(db, expense.category)
         } else {
             resolveExistingCategory(db, expense.category)
+        }
+
+        if (!expense.isIncome && expense.pkg == "manual" && !qrReplyEntry &&
+            learnedCategory(db, expense.merchant) == null && !finalCategory.equals("Other", ignoreCase = true)
+        ) {
+            rememberCategory(db, expense.merchant, finalCategory)
         }
 
         val values = ContentValues().apply {
