@@ -18,6 +18,16 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Restore signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::Secret SIGNING_KEY is missing. Add it in Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$SIGNING_KEY" | tr -d ' \t\r\n' | base64 -d > debug.keystore
+
       - name: Prepare Android SDK & Project Files
         run: |
           set -e
@@ -32,18 +42,11 @@ jobs:
             "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
           fi
 
-          mkdir -p app/src/main/java/com/personal/spendtracker
-          TARGET="app/src/main/java/com/personal/spendtracker/MainActivity.kt"
-          FOUND_KT=$(find . -maxdepth 4 -iname "*mainactivity*" ! -path "./app/*" ! -path "./.git/*" | head -n 1 || true)
-          if [ -n "$FOUND_KT" ]; then
-            cp "$FOUND_KT" "$TARGET"
-          elif [ ! -f "$TARGET" ]; then
-            echo "::error::MainActivity.kt not found! Make sure MainActivity.kt is saved in your repo."
-            ls -la
-            exit 1
-          fi
-
-          sed -i 's/if (amount == null || amount <= 0.0)/if (numMatch == null || amount == null || amount <= 0.0)/g' "$TARGET"
+          DEST="app/src/main/java/com/personal/spendtracker"
+          mkdir -p "$DEST"
+          cp ./*.kt "$DEST/"
+          echo "Copied Kotlin source files:"
+          ls -la "$DEST"
 
           printf '%s\n' \
             'pluginManagement {' \
@@ -83,6 +86,11 @@ jobs:
             'android {' \
             '    namespace = "com.personal.spendtracker"' \
             '    compileSdk = 34' \
+            '    signingConfigs {' \
+            '        getByName("debug") {' \
+            '            storeFile = rootProject.file("debug.keystore")' \
+            '        }' \
+            '    }' \
             '    defaultConfig {' \
             '        applicationId = "com.personal.spendtracker"' \
             '        minSdk = 26' \
@@ -108,6 +116,7 @@ jobs:
             '    implementation("androidx.core:core-ktx:1.13.1")' \
             '    implementation("androidx.activity:activity-compose:1.9.0")' \
             '    implementation(platform("androidx.compose:compose-bom:2024.06.00"))' \
+            '    implementation("androidx.compose.runtime:runtime")' \
             '    implementation("androidx.compose.ui:ui")' \
             '    implementation("androidx.compose.ui:ui-text")' \
             '    implementation("androidx.compose.foundation:foundation")' \
@@ -115,7 +124,7 @@ jobs:
             '}' > app/build.gradle.kts
 
           RECEIVER_XML=""
-          if grep -q "QrQuickReplyReceiver" "$TARGET"; then
+          if grep -q "QrQuickReplyReceiver" "$DEST"/*.kt; then
             RECEIVER_XML='<receiver android:name=".QrQuickReplyReceiver" android:exported="false" />'
           fi
 
