@@ -633,7 +633,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     if (showInsights) {
         InsightsDialog(
             db = db,
-            expenses = remember(expenses) { expenses.filter { !it.isIncome } },
+            expenses = expenses,
             categories = categories,
             month = month ?: currentMonth,
             onDismiss = { showInsights = false }
