@@ -6,16 +6,17 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONArray
-import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 object LiveSync {
     var revision by mutableStateOf(0L)
@@ -44,7 +45,19 @@ data class CategoryItem(
     val budget: Double = 0.0
 )
 
-class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", null, 3) {
+class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 3) {
+
+    companion object {
+        @Volatile
+        private var INSTANCE: ExpenseDb? = null
+
+        fun getInstance(context: Context): ExpenseDb {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: ExpenseDb(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -73,7 +86,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         if (oldVersion < 3) addVersion3Tables(db)
     }
 
-    // Only adds a column and a table, so existing records are untouched
     private fun addVersion3Tables(db: SQLiteDatabase) {
         db.execSQL("ALTER TABLE categories ADD COLUMN budget REAL NOT NULL DEFAULT 0")
         db.execSQL(
@@ -82,7 +94,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         )
     }
 
-    // Placeholder names cover many different shops, so they are never remembered
     private fun isGenericMerchant(merchant: String): Boolean {
         return merchant.trim().lowercase(Locale.US) in setOf(
             "", "manual expense", "mae qr payment", "shopeepay payment", "samsung wallet",
@@ -91,9 +102,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
     }
 
     private fun learnedCategory(db: SQLiteDatabase, merchant: String): String? {
+        val clean = merchant.trim()
+        if (clean.isBlank() || isGenericMerchant(clean)) return null
         db.rawQuery(
-            "SELECT category FROM merchant_categories WHERE merchant = ? LIMIT 1",
-            arrayOf(merchant.trim())
+            "SELECT category FROM merchant_categories WHERE merchant = ? COLLATE NOCASE LIMIT 1",
+            arrayOf(clean)
         ).use { c -> return if (c.moveToFirst()) c.getString(0) else null }
     }
 
@@ -106,6 +119,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         db.insertWithOnConflict("merchant_categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    @Synchronized
     fun updateExpense(expenseId: Long, amount: Double, merchant: String) {
         val cv = ContentValues().apply {
             put("amount", amount)
@@ -115,6 +129,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         LiveSync.notifyDbChanged()
     }
 
+    @Synchronized
     fun setBudget(categoryId: Long, budget: Double) {
         val cv = ContentValues().apply { put("budget", budget) }
         writableDatabase.update("categories", cv, "id = ?", arrayOf(categoryId.toString()))
@@ -236,6 +251,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         }
     }
 
+    @Synchronized
     fun insertIfNotDuplicate(expense: Expense, bypassDedup: Boolean = false): Expense? {
         val db = writableDatabase
         val now = System.currentTimeMillis()
@@ -250,9 +266,13 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                   AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt')
                   AND pkg NOT LIKE 'paired:%'
                   AND ABS(timestamp - ?) <= 300000
-                ORDER BY timestamp DESC
+                ORDER BY ABS(timestamp - ?) ASC
                 """.trimIndent(),
-                arrayOf(expense.amount.toString(), expense.timestamp.toString())
+                arrayOf(
+                    expense.amount.toString(),
+                    expense.timestamp.toString(),
+                    expense.timestamp.toString()
+                )
             ).use { c ->
                 while (c.moveToNext()) {
                     val existingId = c.getLong(0)
@@ -261,17 +281,18 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                     val existingCat = c.getString(3)
                     if (isCompatibleQrWallet(expense.source, existingPkg)) {
                         val userTypedNote = !isPlaceholderQrMerchant(expense.merchant, expense.source)
-                        val existingIsGeneric = existingMerchant.contains("QR Payment", ignoreCase = true) ||
-                            existingMerchant.equals("ShopeePay Payment", ignoreCase = true)
+                        val existingIsGeneric = isGenericMerchant(existingMerchant)
                         val cv = ContentValues().apply {
-                            // Mark as used so a second purchase of the same amount is saved
                             put("pkg", "paired:$existingPkg")
                             if (userTypedNote && existingIsGeneric) {
                                 put("merchant", expense.merchant)
-                                if (existingCat.equals("Other", ignoreCase = true) &&
-                                    !expense.category.equals("Other", ignoreCase = true)
-                                ) {
-                                    put("category", resolveExistingCategory(db, expense.category))
+                                if (existingCat.equals("Other", ignoreCase = true)) {
+                                    val learned = learnedCategory(db, expense.merchant)
+                                    when {
+                                        learned != null -> put("category", ensureCategorySaved(db, learned))
+                                        !expense.category.equals("Other", ignoreCase = true) ->
+                                            put("category", resolveExistingCategory(db, expense.category))
+                                    }
                                 }
                             }
                         }
@@ -292,9 +313,14 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                 WHERE ABS(amount - ?) < 0.005
                   AND (pkg = 'spay_qr_prompt' OR (pkg = 'manual' AND source LIKE '%QR%'))
                   AND (ABS(timestamp - ?) <= 300000 OR ABS(timestamp - ?) <= 300000)
-                ORDER BY timestamp DESC
+                ORDER BY ABS(timestamp - ?) ASC
                 """.trimIndent(),
-                arrayOf(expense.amount.toString(), expense.timestamp.toString(), now.toString())
+                arrayOf(
+                    expense.amount.toString(),
+                    expense.timestamp.toString(),
+                    now.toString(),
+                    expense.timestamp.toString()
+                )
             ).use { c ->
                 while (c.moveToNext()) {
                     val qrRowId = c.getLong(0)
@@ -303,15 +329,17 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
                     val qrCategory = c.getString(3)
                     if (isCompatibleQrWallet(qrSource, expense.pkg)) {
                         val cv = ContentValues().apply {
-                            // Mark row with the bank's package so it is paired once and cannot block a second purchase
                             put("pkg", "paired:${expense.pkg}")
                             if (isPlaceholderQrMerchant(qrMerchant, qrSource) && expense.merchant.isNotBlank()) {
                                 put("merchant", expense.merchant)
                             }
-                            if (qrCategory.equals("Other", ignoreCase = true) &&
-                                !expense.category.equals("Other", ignoreCase = true)
-                            ) {
-                                put("category", resolveExistingCategory(db, expense.category))
+                            if (qrCategory.equals("Other", ignoreCase = true)) {
+                                val learned = learnedCategory(db, expense.merchant)
+                                when {
+                                    learned != null -> put("category", ensureCategorySaved(db, learned))
+                                    !expense.category.equals("Other", ignoreCase = true) ->
+                                        put("category", resolveExistingCategory(db, expense.category))
+                                }
                             }
                         }
                         db.update("expenses", cv, "id = ?", arrayOf(qrRowId.toString()))
@@ -345,8 +373,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
             if (isDuplicate) return null
         }
 
-        // New captures and QR replies use the category you last chose for this shop.
-        // Manual Entry and Undo keep the category they came with.
         val learned = if (!bypassDedup || qrReplyEntry) learnedCategory(db, expense.merchant) else null
 
         val finalCategory = if (learned != null) {
@@ -373,6 +399,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         return null
     }
 
+    @Synchronized
     fun updateCategory(expenseId: Long, newCategory: String) {
         val trimmed = newCategory.trim()
         if (trimmed.isBlank()) return
@@ -447,6 +474,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         return list
     }
 
+    @Synchronized
     fun addCategory(rawName: String): Boolean {
         val clean = rawName.trim()
         if (clean.isBlank()) return false
@@ -462,6 +490,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         return false
     }
 
+    @Synchronized
     fun togglePinCategory(categoryId: Long, currentlyPinned: Boolean) {
         val cv = ContentValues().apply {
             put("pinned", if (currentlyPinned) 0 else 1)
@@ -470,6 +499,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         LiveSync.notifyDbChanged()
     }
 
+    @Synchronized
     fun deleteCategory(name: String) {
         if (name.equals("Other", ignoreCase = true)) return
         val db = writableDatabase
@@ -480,6 +510,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         LiveSync.notifyDbChanged()
     }
 
+    @Synchronized
     fun deleteById(id: Long) {
         writableDatabase.delete("expenses", "id = ?", arrayOf(id.toString()))
         LiveSync.notifyDbChanged()
@@ -517,18 +548,17 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
             .toString(2)
     }
 
-    /** Merges a backup into current data. Returns (added, skipped). Throws if the file is invalid. */
+    /** Merges a backup into current data without overwriting existing settings. Returns (added, skipped). */
+    @Synchronized
     fun restoreBackup(json: String): Pair<Int, Int> {
         val root = JSONObject(json)
         require(root.getString("app") == "my-spend-tracker" && root.getInt("version") == 1)
 
-        // Read the whole file first, so a bad file changes nothing
         val catArray = root.getJSONArray("categories")
         val cats = (0 until catArray.length()).map { i ->
             val o = catArray.getJSONObject(i)
             Triple(o.getString("name"), o.getBoolean("pinned"), o.optDouble("budget", 0.0))
         }
-        // Older backups have no shop list
         val shopArray = root.optJSONArray("merchants") ?: JSONArray()
         val shops = (0 until shopArray.length()).map { i ->
             val o = shopArray.getJSONObject(i)
@@ -547,37 +577,97 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
             )
         }
 
-        // Amount and shop name can be edited, so they are not used to identify a record
-        fun key(e: Expense) = "${e.timestamp}|${e.source}"
+        data class ExistingRow(
+            val timestamp: Long,
+            val source: String,
+            val amount: Double,
+            val merchant: String,
+            var consumed: Boolean = false
+        )
 
         val db = writableDatabase
         var added = 0
         var skipped = 0
         db.beginTransaction()
         try {
+            // Merge categories without clobbering existing pin or budget settings
             for ((name, pinned, budget) in cats) {
-                val saved = ensureCategorySaved(db, name)
-                val cv = ContentValues().apply {
-                    put("pinned", if (pinned) 1 else 0)
-                    if (budget > 0) put("budget", budget)
+                val cleanName = name.trim()
+                if (cleanName.isBlank()) continue
+                val existingCat = db.rawQuery(
+                    "SELECT id, budget FROM categories WHERE name = ? COLLATE NOCASE LIMIT 1",
+                    arrayOf(cleanName)
+                ).use { c ->
+                    if (c.moveToFirst()) c.getLong(0) to c.getDouble(1) else null
                 }
-                db.update("categories", cv, "name = ? COLLATE NOCASE", arrayOf(saved))
+                if (existingCat == null) {
+                    val cv = ContentValues().apply {
+                        put("name", cleanName)
+                        put("pinned", if (pinned) 1 else 0)
+                        put("budget", if (budget > 0.0) budget else 0.0)
+                    }
+                    db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                } else if (existingCat.second <= 0.0 && budget > 0.0) {
+                    val cv = ContentValues().apply { put("budget", budget) }
+                    db.update("categories", cv, "id = ?", arrayOf(existingCat.first.toString()))
+                }
             }
+
             for ((merchant, category) in shops) {
+                val cleanShop = merchant.trim()
+                if (cleanShop.isBlank() || isGenericMerchant(cleanShop)) continue
                 val cv = ContentValues().apply {
-                    put("merchant", merchant)
+                    put("merchant", cleanShop)
                     put("category", ensureCategorySaved(db, category))
                 }
                 db.insertWithOnConflict("merchant_categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
             }
-            // Compare only with records that existed before this restore
-            val existing = getAll().map { key(it) }.toSet()
-            for (e in records) {
-                if (key(e) in existing) {
+
+            val existingRows = mutableListOf<ExistingRow>()
+            db.rawQuery("SELECT timestamp, source, amount, merchant FROM expenses", null).use { c ->
+                while (c.moveToNext()) {
+                    existingRows.add(
+                        ExistingRow(
+                            timestamp = c.getLong(0),
+                            source = c.getString(1),
+                            amount = c.getDouble(2),
+                            merchant = c.getString(3)
+                        )
+                    )
+                }
+            }
+
+            // Pass 1: Match exact records first so same-millisecond batches never collide
+            val matchedInBackup = BooleanArray(records.size)
+            for (i in records.indices) {
+                val e = records[i]
+                val exact = existingRows.firstOrNull { row ->
+                    !row.consumed &&
+                        row.timestamp == e.timestamp &&
+                        row.source == e.source &&
+                        abs(row.amount - e.amount) < 0.005 &&
+                        row.merchant == e.merchant
+                }
+                if (exact != null) {
+                    exact.consumed = true
+                    matchedInBackup[i] = true
+                    skipped++
+                }
+            }
+
+            // Pass 2: Match edited records by unconsumed (timestamp, source), otherwise insert
+            for (i in records.indices) {
+                if (matchedInBackup[i]) continue
+                val e = records[i]
+                val editedMatch = existingRows.firstOrNull { row ->
+                    !row.consumed && row.timestamp == e.timestamp && row.source == e.source
+                }
+                if (editedMatch != null) {
+                    editedMatch.consumed = true
                     skipped++
                     continue
                 }
-                // Direct insert: restored records skip bank/QR duplicate matching
+
                 val cv = ContentValues().apply {
                     put("amount", e.amount)
                     put("merchant", e.merchant)
