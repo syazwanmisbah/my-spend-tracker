@@ -1,5 +1,10 @@
 package com.personal.spendtracker
 
+import java.util.Locale
+
+object TransactionParser {
+package com.personal.spendtracker
+
 object TransactionParser {
     val allowedPackages = setOf(
         "com.maybank2u.life",
