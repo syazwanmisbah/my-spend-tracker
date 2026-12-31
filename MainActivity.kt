@@ -83,6 +83,45 @@ class MainActivity : ComponentActivity() {
                     notifPermOn = granted
                 }
 
+                fun showMessage(message: String) {
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(message)
+                    }
+                }
+
+                val backupLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/json")
+                ) { uri ->
+                    if (uri != null) {
+                        try {
+                            val json = db.exportBackup()
+                            contentResolver.openOutputStream(uri, "wt")!!.use {
+                                it.write(json.toByteArray(Charsets.UTF_8))
+                            }
+                            showMessage("Backup saved")
+                        } catch (_: Exception) {
+                            showMessage("Backup failed. Please try again.")
+                        }
+                    }
+                }
+
+                val restoreLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        try {
+                            val json = contentResolver.openInputStream(uri)!!.use {
+                                it.readBytes().toString(Charsets.UTF_8)
+                            }
+                            val (added, skipped) = db.restoreBackup(json)
+                            showMessage("Restored: $added added, $skipped skipped")
+                        } catch (_: Exception) {
+                            showMessage("Restore failed: not a valid backup file. Nothing changed.")
+                        }
+                    }
+                }
+
                 LaunchedEffect(Unit) {
                     if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
                         permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -182,6 +221,24 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     Text("CSV")
                                 }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                                    backupLauncher.launch("spend-backup-$date.json")
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Backup")
+                            }
+                            OutlinedButton(
+                                onClick = { restoreLauncher.launch(arrayOf("*/*")) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Restore")
                             }
                         }
 
