@@ -8,14 +8,17 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +49,8 @@ fun monthOf(timestamp: Long): YearMonth =
 @Composable
 fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     val context = LocalContext.current
+    val colors = SpendTheme.colors
+    val spacing = SpendTheme.spacing
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -134,182 +139,316 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
 
     val currentMonth = remember(resumeTick) { YearMonth.now() }
     val month = monthOffset?.let { currentMonth.plusMonths(it.toLong()) }
-    val filteredExpenses = remember(expenses, month, selectedFilter) {
-        expenses.filter {
-            (month == null || monthOf(it.timestamp) == month) &&
-                (selectedFilter == "All" || it.category.equals(selectedFilter, ignoreCase = true))
+    val amountsHidden = ThemePreferences.hideAmounts
+
+    // Period-level transactions for Financial Overview cards
+    val periodTransactions = remember(expenses, month) {
+        if (month == null) expenses else expenses.filter { monthOf(it.timestamp) == month }
+    }
+
+    val periodIncome = remember(periodTransactions) {
+        periodTransactions.filter { it.isIncome }.sumOf { it.amount }
+    }
+
+    val periodExpenses = remember(periodTransactions) {
+        periodTransactions.filter { !it.isIncome }.sumOf { it.amount }
+    }
+
+    // Filtered list for Recent Transactions & Hero total
+    val filteredExpenses = remember(periodTransactions, selectedFilter) {
+        if (selectedFilter == "All") {
+            periodTransactions
+        } else {
+            periodTransactions.filter { it.category.equals(selectedFilter, ignoreCase = true) }
         }
     }
-    val displayedTotal = remember(filteredExpenses) { filteredExpenses.sumOf { it.amount } }
+
+    val heroSpending = remember(filteredExpenses) {
+        filteredExpenses.filter { !it.isIncome }.sumOf { it.amount }
+    }
+
+    // Monthly budget usage (evaluated against selected month, or current month when viewing All Time)
+    val budgetMonth = month ?: currentMonth
+    val monthlyBudgetTotal = remember(categories) {
+        categories.filter { it.budget > 0.0 }.sumOf { it.budget }
+    }
+    val monthlyBudgetSpent = remember(expenses, categories, budgetMonth) {
+        val budgetedNames = categories
+            .filter { it.budget > 0.0 }
+            .map { it.name.lowercase(Locale.US) }
+            .toSet()
+        expenses.filter {
+            !it.isIncome &&
+                monthOf(it.timestamp) == budgetMonth &&
+                it.category.lowercase(Locale.US) in budgetedNames
+        }.sumOf { it.amount }
+    }
+
+    val quickActions = remember(listenerOn, expenses.isEmpty()) {
+        listOf(
+            QuickActionSpec(
+                label = "Listener",
+                icon = SpendIcons.Radar,
+                statusDotColor = if (listenerOn) BrandPalette.Success else BrandPalette.Danger,
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            ),
+            QuickActionSpec(
+                label = "Categories",
+                icon = SpendIcons.Grid,
+                onClick = { showCategoriesDialog = true }
+            ),
+            QuickActionSpec(
+                label = "Budget & Chart",
+                icon = SpendIcons.BarChart,
+                onClick = { showInsights = true }
+            ),
+            QuickActionSpec(
+                label = "CSV Export",
+                icon = SpendIcons.FileExport,
+                onClick = {
+                    if (expenses.isEmpty()) {
+                        showMessage("No transactions to export yet")
+                    } else {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
+                            putExtra(Intent.EXTRA_TEXT, db.exportCsv())
+                        }
+                        context.startActivity(Intent.createChooser(share, "Export CSV"))
+                    }
+                }
+            ),
+            QuickActionSpec(
+                label = "Backup",
+                icon = SpendIcons.CloudUpload,
+                onClick = {
+                    val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                    backupLauncher.launch("spend-backup-$date.json")
+                }
+            ),
+            QuickActionSpec(
+                label = "Restore",
+                icon = SpendIcons.CloudDownload,
+                onClick = {
+                    restoreLauncher.launch(arrayOf("application/json", "text/json", "*/*"))
+                }
+            ),
+            QuickActionSpec(
+                label = "Debug",
+                icon = SpendIcons.Terminal,
+                onClick = { showDebugDialog = true }
+            )
+        )
+    }
+
+    val filterChipNames = remember(categories) {
+        val requiredOrder = listOf(
+            "Food", "Transport", "Shopping", "Groceries",
+            "Bills", "Entertainment", "Healthcare"
+        )
+        val dbNames = categories.map { it.name }
+        val ordered = mutableListOf("All")
+        // Add existing categories in DB order (pinned first, Other last), ensuring required standard chips appear
+        for (name in dbNames) {
+            if (!name.equals("Other", ignoreCase = true) && ordered.none { it.equals(name, true) }) {
+                ordered.add(name)
+            }
+        }
+        for (std in requiredOrder) {
+            if (ordered.none { it.equals(std, true) }) {
+                ordered.add(std)
+            }
+        }
+        ordered.add("Other")
+        ordered
+    }
 
     Scaffold(
+        containerColor = colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
-                Text("+", style = MaterialTheme.typography.headlineSmall)
+            FloatingActionButton(
+                onClick = { showAddDialog = true },
+                shape = RoundedCornerShape(18.dp),
+                containerColor = colors.brandPrimary,
+                contentColor = if (colors.isDark) Color(0xFF1A0942) else Color.White
+            ) {
+                Icon(
+                    imageVector = SpendIcons.Plus,
+                    contentDescription = "Add transaction",
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp)
+                .padding(padding),
+            contentPadding = PaddingValues(
+                start = spacing.screenHorizontal,
+                end = spacing.screenHorizontal,
+                top = 14.dp,
+                bottom = 96.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(spacing.sectionGap)
         ) {
-            MonthSelector(
-                month = month,
-                canGoForward = (monthOffset ?: 0) < 0,
-                onPrevious = { monthOffset = (monthOffset ?: 0) - 1 },
-                onNext = { monthOffset = (monthOffset ?: 0) + 1 },
-                onToggleAll = { monthOffset = if (monthOffset == null) 0 else null }
-            )
-            Text(
-                text = String.format(Locale.US, "RM %.2f", displayedTotal),
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = if (listenerOn) {
-                    "● Auto-Listener Active • ${filteredExpenses.size} shown ($selectedFilter)"
-                } else {
-                    "○ Listener OFF — Enable below to capture payments"
-                },
-                color = if (listenerOn) Color(0xFF2E7D32) else Color(0xFFC62828),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item {
-                    if (!listenerOn) {
-                        Button(onClick = {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        }) {
-                            Text("Enable Listener")
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("Listener")
-                        }
+            // A. Dashboard Header & Hero Card
+            item(key = "hero_header") {
+                DashboardHeroHeader(
+                    month = month,
+                    canGoForward = (monthOffset ?: 0) < 0,
+                    heroSpending = heroSpending,
+                    selectedCategory = selectedFilter,
+                    transactionCount = filteredExpenses.size,
+                    listenerOn = listenerOn,
+                    amountsHidden = amountsHidden,
+                    onPreviousMonth = { monthOffset = (monthOffset ?: 0) - 1 },
+                    onNextMonth = { monthOffset = (monthOffset ?: 0) + 1 },
+                    onToggleAllTime = { monthOffset = if (monthOffset == null) 0 else null },
+                    onToggleHideAmounts = { ThemePreferences.toggleHideAmounts(context) },
+                    onOpenListenerSettings = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     }
-                }
-
-                item {
-                    OutlinedButton(
-                        onClick = { showCategoriesDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Categories")
-                    }
-                }
-
-                item {
-                    OutlinedButton(
-                        onClick = { showDebugDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Debug")
-                    }
-                }
-
-                if (expenses.isNotEmpty()) {
-                    item {
-                        OutlinedButton(
-                            onClick = {
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
-                                    putExtra(Intent.EXTRA_TEXT, db.exportCsv())
-                                }
-                                context.startActivity(Intent.createChooser(share, "Export CSV"))
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("CSV")
-                        }
-                    }
-                }
+                )
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item {
-                    OutlinedButton(
-                        onClick = {
-                            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                            backupLauncher.launch("spend-backup-$date.json")
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Backup")
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { restoreLauncher.launch(arrayOf("application/json", "text/json", "*/*")) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Restore")
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { showInsights = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Budget & Chart")
-                    }
-                }
-            }
-
+            // Optional notification permission banner on Android 13+
             if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
-                Spacer(modifier = Modifier.height(8.dp))
-                FilledTonalButton(onClick = {
-                    permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }) {
-                    Text("Allow Logged & QR Notification Popups")
+                item(key = "notif_perm_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(SpendRadius.md),
+                        color = colors.accentLavender,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(SpendRadius.md))
+                            .clickable { permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Enable Quick-Reply & Payment Alerts",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.brandPrimary
+                                )
+                                Text(
+                                    text = "Tap to allow logged payment & blind-QR popups",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = SpendIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.brandPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            // B. Financial Overview Grid
+            item(key = "financial_overview") {
+                FinancialOverviewGrid(
+                    totalIncome = periodIncome,
+                    totalExpenses = periodExpenses,
+                    monthlyBudgetTotal = monthlyBudgetTotal,
+                    monthlyBudgetSpent = monthlyBudgetSpent,
+                    amountsHidden = amountsHidden,
+                    isAllTimeMode = (month == null),
+                    onOpenBudget = { showInsights = true }
+                )
+            }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val filterNames = listOf("All") + categories.map { it.name }
-                items(filterNames) { catName ->
-                    CategoryChip(
-                        label = catName,
-                        selected = selectedFilter.equals(catName, ignoreCase = true),
-                        onClick = { selectedFilter = catName }
+            // C. Quick Actions
+            item(key = "quick_actions") {
+                QuickActionsRow(actions = quickActions)
+            }
+
+            // D. Category Filters
+            item(key = "category_filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Categories",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary
+                        )
+                        if (!selectedFilter.equals("All", ignoreCase = true)) {
+                            Text(
+                                text = "Show All",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.brandSecondary,
+                                modifier = Modifier.clickable { selectedFilter = "All" }
+                            )
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(filterChipNames, key = { it }) { catName ->
+                            CategoryChip(
+                                label = catName,
+                                selected = selectedFilter.equals(catName, ignoreCase = true),
+                                onClick = { selectedFilter = catName }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // E. Recent Transactions Header
+            item(key = "recent_transactions_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent Transactions",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "${filteredExpenses.size} ${if (filteredExpenses.size == 1) "entry" else "entries"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
+            // Recent Transactions List or Empty State
             if (filteredExpenses.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "No transactions in '$selectedFilter' for this period.\nTap + to test or make a card/QR payment.",
-                        style = MaterialTheme.typography.bodyMedium
+                item(key = "empty_transactions") {
+                    EmptyTransactionsCard(
+                        selectedFilter = selectedFilter,
+                        isAllTime = (month == null),
+                        onAddClick = { showAddDialog = true }
                     )
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filteredExpenses, key = { it.id }) { item ->
-                        ExpenseCard(
-                            item = item,
-                            showYear = (month == null),
-                            onEdit = { editingExpense = item },
-                            onDelete = { pendingDeleteExpense = item }
-                        )
-                    }
+                items(filteredExpenses, key = { it.id }) { item ->
+                    ExpenseCard(
+                        item = item,
+                        showYear = (month == null),
+                        amountsHidden = amountsHidden,
+                        onCategorize = { editingExpense = item },
+                        onEditDetails = { detailsExpense = item },
+                        onDelete = { pendingDeleteExpense = item }
+                    )
                 }
             }
         }
@@ -360,7 +499,13 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     }
 
     if (showInsights) {
-        InsightsDialog(db, expenses, categories, month ?: currentMonth, onDismiss = { showInsights = false })
+        InsightsDialog(
+            db = db,
+            expenses = remember(expenses) { expenses.filter { !it.isIncome } },
+            categories = categories,
+            month = month ?: currentMonth,
+            onDismiss = { showInsights = false }
+        )
     }
 
     if (showCategoriesDialog) {
