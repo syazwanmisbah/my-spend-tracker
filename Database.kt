@@ -28,6 +28,12 @@ object LiveSync {
     }
 }
 
+enum class CategorySaveResult {
+    SUCCESS,
+    DUPLICATE_NAME,
+    INVALID_NAME
+}
+
 data class Expense(
     val id: Long = 0,
     val amount: Double,
@@ -65,10 +71,12 @@ data class CategoryItem(
     val id: Long,
     val name: String,
     val pinned: Boolean,
-    val budget: Double = 0.0
+    val budget: Double = 0.0,
+    val iconKey: String = "",
+    val colorHex: String = ""
 )
 
-class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 4) {
+class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 5) {
 
     companion object {
         private val DB_LOCK = Any()
@@ -103,6 +111,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         createAndSeedCategories(db)
         addVersion3Tables(db)
         seedExtendedCategories(db)
+        addVersion5Schema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -114,6 +123,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         if (oldVersion < 3) addVersion3Tables(db)
         if (oldVersion < 4) addVersion4Schema(db)
+        if (oldVersion < 5) addVersion5Schema(db)
     }
 
     private fun addVersion3Tables(db: SQLiteDatabase) {
@@ -139,6 +149,16 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         seedExtendedCategories(db)
     }
 
+    // Additive Phase 5 columns for custom category icons and colour swatches
+    private fun addVersion5Schema(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL("ALTER TABLE categories ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''")
+        }
+        runCatching {
+            db.execSQL("ALTER TABLE categories ADD COLUMN color_hex TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
     private fun seedExtendedCategories(db: SQLiteDatabase) {
         for (name in listOf("Entertainment", "Healthcare")) {
             val cv = ContentValues().apply {
@@ -147,6 +167,18 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             }
             db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
         }
+    }
+
+    private fun syncStyleRegistries(items: List<CategoryItem>) {
+        val colorMap = mutableMapOf<String, String>()
+        val iconMap = mutableMapOf<String, String>()
+        for (item in items) {
+            val key = item.name.trim().lowercase(Locale.US)
+            if (item.colorHex.isNotBlank()) colorMap[key] = item.colorHex.trim()
+            if (item.iconKey.isNotBlank()) iconMap[key] = item.iconKey.trim()
+        }
+        CategoryPalette.syncCustomColors(colorMap)
+        SpendIcons.syncCustomIcons(iconMap)
     }
 
     private fun isGenericMerchant(merchant: String): Boolean {
@@ -184,10 +216,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         LiveSync.notifyDbChanged()
     }
 
-    /**
-     * Updates all editable transaction fields while preserving original `pkg` and Auto-Listener
-     * `source` identifiers for backup/restore compatibility.
-     */
     fun updateTransaction(
         expenseId: Long,
         amount: Double,
@@ -599,7 +627,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val list = mutableListOf<CategoryItem>()
         readableDatabase.rawQuery(
             """
-            SELECT id, name, pinned, budget
+            SELECT id, name, pinned, budget, icon_key, color_hex
             FROM categories
             ORDER BY pinned DESC, CASE WHEN LOWER(name) = 'other' THEN 1 ELSE 0 END ASC, id ASC
             """.trimIndent(),
@@ -611,27 +639,116 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                         id = c.getLong(0),
                         name = c.getString(1),
                         pinned = c.getInt(2) == 1,
-                        budget = c.getDouble(3)
+                        budget = c.getDouble(3),
+                        iconKey = c.getString(4) ?: "",
+                        colorHex = c.getString(5) ?: ""
                     )
                 )
             }
         }
+        syncStyleRegistries(list)
         return list
     }
 
     fun addCategory(rawName: String): Boolean = synchronized(DB_LOCK) {
-        val clean = rawName.trim()
-        if (clean.isBlank()) return false
+        return addCustomCategory(
+            rawName = rawName,
+            iconKey = "",
+            colorHex = "",
+            pinned = false
+        ) == CategorySaveResult.SUCCESS
+    }
+
+    fun addCustomCategory(
+        rawName: String,
+        iconKey: String,
+        colorHex: String,
+        pinned: Boolean = false
+    ): CategorySaveResult = synchronized(DB_LOCK) {
+        val clean = rawName.trim().replace(Regex("""\s+"""), " ")
+        if (clean.isBlank()) return CategorySaveResult.INVALID_NAME
+
+        val db = writableDatabase
+        val exists = db.rawQuery(
+            "SELECT id FROM categories WHERE name = ? COLLATE NOCASE LIMIT 1",
+            arrayOf(clean)
+        ).use { it.moveToFirst() }
+        if (exists) return CategorySaveResult.DUPLICATE_NAME
+
         val cv = ContentValues().apply {
             put("name", clean)
-            put("pinned", 0)
+            put("pinned", if (pinned) 1 else 0)
+            put("icon_key", iconKey.trim())
+            put("color_hex", colorHex.trim().uppercase(Locale.US))
         }
-        val row = writableDatabase.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-        if (row > 0) {
+        val row = db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        return if (row > 0) {
+            getCategories()
             LiveSync.notifyDbChanged()
-            return true
+            CategorySaveResult.SUCCESS
+        } else {
+            CategorySaveResult.DUPLICATE_NAME
         }
-        return false
+    }
+
+    /**
+     * Atomically updates a category's name, icon, colour, and notification pin status,
+     * cascading name changes across existing transactions and learned merchants.
+     */
+    fun updateCategoryDetails(
+        categoryId: Long,
+        rawNewName: String,
+        iconKey: String,
+        colorHex: String,
+        pinned: Boolean
+    ): CategorySaveResult = synchronized(DB_LOCK) {
+        val db = writableDatabase
+        val oldName = db.rawQuery(
+            "SELECT name FROM categories WHERE id = ? LIMIT 1",
+            arrayOf(categoryId.toString())
+        ).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: return CategorySaveResult.INVALID_NAME
+
+        val isSystemOther = oldName.equals("Other", ignoreCase = true)
+        val cleanNewName = if (isSystemOther) {
+            "Other"
+        } else {
+            rawNewName.trim().replace(Regex("""\s+"""), " ")
+        }
+        if (cleanNewName.isBlank() || cleanNewName.equals("All", ignoreCase = true)) {
+            return CategorySaveResult.INVALID_NAME
+        }
+
+        val duplicate = db.rawQuery(
+            "SELECT id FROM categories WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1",
+            arrayOf(cleanNewName, categoryId.toString())
+        ).use { it.moveToFirst() }
+        if (duplicate) return CategorySaveResult.DUPLICATE_NAME
+
+        db.beginTransaction()
+        try {
+            val catValues = ContentValues().apply {
+                put("name", cleanNewName)
+                put("pinned", if (pinned) 1 else 0)
+                put("icon_key", iconKey.trim())
+                put("color_hex", colorHex.trim().uppercase(Locale.US))
+            }
+            db.update("categories", catValues, "id = ?", arrayOf(categoryId.toString()))
+
+            if (oldName != cleanNewName) {
+                val cascadeCv = ContentValues().apply { put("category", cleanNewName) }
+                db.update("expenses", cascadeCv, "category = ? COLLATE NOCASE", arrayOf(oldName))
+                db.update("merchant_categories", cascadeCv, "category = ? COLLATE NOCASE", arrayOf(oldName))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        getCategories()
+        LiveSync.notifyDbChanged()
+        return CategorySaveResult.SUCCESS
     }
 
     fun togglePinCategory(categoryId: Long, currentlyPinned: Boolean) = synchronized(DB_LOCK) {
@@ -645,11 +762,55 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     fun deleteCategory(name: String) = synchronized(DB_LOCK) {
         if (name.equals("Other", ignoreCase = true)) return
         val db = writableDatabase
-        val cv = ContentValues().apply { put("category", "Other") }
-        db.update("expenses", cv, "category = ? COLLATE NOCASE", arrayOf(name))
-        db.delete("categories", "name = ? COLLATE NOCASE", arrayOf(name))
-        db.delete("merchant_categories", "category = ? COLLATE NOCASE", arrayOf(name))
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("category", "Other") }
+            db.update("expenses", cv, "category = ? COLLATE NOCASE", arrayOf(name))
+            db.delete("categories", "name = ? COLLATE NOCASE", arrayOf(name))
+            db.delete("merchant_categories", "category = ? COLLATE NOCASE", arrayOf(name))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        getCategories()
         LiveSync.notifyDbChanged()
+    }
+
+    /**
+     * Deletes only categories that currently have zero transactions in `expenses`,
+     * excluding the protected 'Other' fallback category. Returns how many were deleted.
+     */
+    fun deleteUnusedCategories(candidateNames: List<String>): Int = synchronized(DB_LOCK) {
+        val targets = candidateNames
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("Other", ignoreCase = true) }
+            .distinctBy { it.lowercase(Locale.US) }
+        if (targets.isEmpty()) return 0
+
+        val db = writableDatabase
+        var removed = 0
+        db.beginTransaction()
+        try {
+            for (name in targets) {
+                val txCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM expenses WHERE category = ? COLLATE NOCASE",
+                    arrayOf(name)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                if (txCount == 0) {
+                    val rows = db.delete("categories", "name = ? COLLATE NOCASE", arrayOf(name))
+                    db.delete("merchant_categories", "category = ? COLLATE NOCASE", arrayOf(name))
+                    if (rows > 0) removed += rows
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (removed > 0) {
+            getCategories()
+            LiveSync.notifyDbChanged()
+        }
+        return removed
     }
 
     fun deleteById(id: Long) = synchronized(DB_LOCK) {
@@ -675,7 +836,14 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         val cats = JSONArray()
         for (c in getCategories()) {
-            cats.put(JSONObject().put("name", c.name).put("pinned", c.pinned).put("budget", c.budget))
+            cats.put(
+                JSONObject()
+                    .put("name", c.name)
+                    .put("pinned", c.pinned)
+                    .put("budget", c.budget)
+                    .put("icon_key", c.iconKey)
+                    .put("color_hex", c.colorHex)
+            )
         }
         val shops = JSONArray()
         readableDatabase.rawQuery("SELECT merchant, category FROM merchant_categories", null).use { c ->
@@ -697,10 +865,24 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val root = JSONObject(json)
         require(root.getString("app") == "my-spend-tracker" && root.getInt("version") == 1)
 
+        data class BackupCategorySpec(
+            val name: String,
+            val pinned: Boolean,
+            val budget: Double,
+            val iconKey: String,
+            val colorHex: String
+        )
+
         val catArray = root.getJSONArray("categories")
         val cats = (0 until catArray.length()).map { i ->
             val o = catArray.getJSONObject(i)
-            Triple(o.getString("name"), o.getBoolean("pinned"), o.optDouble("budget", 0.0))
+            BackupCategorySpec(
+                name = o.getString("name"),
+                pinned = o.getBoolean("pinned"),
+                budget = o.optDouble("budget", 0.0),
+                iconKey = o.optString("icon_key", ""),
+                colorHex = o.optString("color_hex", "")
+            )
         }
         val shopArray = root.optJSONArray("merchants") ?: JSONArray()
         val shops = (0 until shopArray.length()).map { i ->
@@ -736,25 +918,45 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         var skipped = 0
         db.beginTransaction()
         try {
-            for ((name, pinned, budget) in cats) {
-                val cleanName = name.trim()
+            for (spec in cats) {
+                val cleanName = spec.name.trim()
                 if (cleanName.isBlank()) continue
                 val existingCat = db.rawQuery(
-                    "SELECT id, budget FROM categories WHERE name = ? COLLATE NOCASE LIMIT 1",
+                    "SELECT id, budget, icon_key, color_hex FROM categories WHERE name = ? COLLATE NOCASE LIMIT 1",
                     arrayOf(cleanName)
                 ).use { c ->
-                    if (c.moveToFirst()) c.getLong(0) to c.getDouble(1) else null
+                    if (c.moveToFirst()) {
+                        listOf(
+                            c.getLong(0),
+                            c.getDouble(1),
+                            c.getString(2) ?: "",
+                            c.getString(3) ?: ""
+                        )
+                    } else null
                 }
                 if (existingCat == null) {
                     val cv = ContentValues().apply {
                         put("name", cleanName)
-                        put("pinned", if (pinned) 1 else 0)
-                        put("budget", if (budget > 0.0) budget else 0.0)
+                        put("pinned", if (spec.pinned) 1 else 0)
+                        put("budget", if (spec.budget > 0.0) spec.budget else 0.0)
+                        put("icon_key", spec.iconKey.trim())
+                        put("color_hex", spec.colorHex.trim().uppercase(Locale.US))
                     }
                     db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-                } else if (existingCat.second <= 0.0 && budget > 0.0) {
-                    val cv = ContentValues().apply { put("budget", budget) }
-                    db.update("categories", cv, "id = ?", arrayOf(existingCat.first.toString()))
+                } else {
+                    val existingId = existingCat[0] as Long
+                    val existingBudget = existingCat[1] as Double
+                    val existingIcon = existingCat[2] as String
+                    val existingColor = existingCat[3] as String
+                    val patch = ContentValues()
+                    if (existingBudget <= 0.0 && spec.budget > 0.0) patch.put("budget", spec.budget)
+                    if (existingIcon.isBlank() && spec.iconKey.isNotBlank()) patch.put("icon_key", spec.iconKey.trim())
+                    if (existingColor.isBlank() && spec.colorHex.isNotBlank()) {
+                        patch.put("color_hex", spec.colorHex.trim().uppercase(Locale.US))
+                    }
+                    if (patch.size() > 0) {
+                        db.update("categories", patch, "id = ?", arrayOf(existingId.toString()))
+                    }
                 }
             }
 
@@ -829,6 +1031,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         } finally {
             db.endTransaction()
         }
+        getCategories()
         LiveSync.notifyDbChanged()
         return added to skipped
     }
