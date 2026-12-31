@@ -10,7 +10,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 object LiveSync {
     var revision by mutableStateOf(0L)
@@ -120,15 +121,135 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
         return clean
     }
 
+    private fun isQrQuickReply(expense: Expense): Boolean {
+        return expense.pkg == "spay_qr_prompt" ||
+            (expense.pkg == "manual" &&
+                !expense.source.equals("Manual Entry", ignoreCase = true) &&
+                expense.source.contains("QR", ignoreCase = true))
+    }
+
+    private fun isPlaceholderQrMerchant(merchant: String, source: String): Boolean {
+        return merchant.equals(source, ignoreCase = true) ||
+            merchant.equals("Samsung Wallet QR", ignoreCase = true) ||
+            merchant.equals("Maybank QR", ignoreCase = true) ||
+            merchant.equals("ShopeePay QR", ignoreCase = true)
+    }
+
+    private fun isCompatibleQrWallet(qrSource: String, bankPkg: String): Boolean {
+        val src = qrSource.lowercase(Locale.US)
+        return when {
+            src.contains("shopee") -> bankPkg in setOf(
+                "com.shopee.my",
+                "com.shopeepay.my",
+                "com.samsung.android.spay",
+                "com.samsung.android.spayfw"
+            )
+            src.contains("maybank") || src.contains("mae") -> bankPkg in setOf(
+                "com.maybank2u.life",
+                "my.com.maybank2u",
+                "com.samsung.android.spay",
+                "com.samsung.android.spayfw"
+            )
+            else -> bankPkg in setOf(
+                "com.maybank2u.life",
+                "my.com.maybank2u",
+                "com.shopee.my",
+                "com.shopeepay.my",
+                "com.samsung.android.spay",
+                "com.samsung.android.spayfw"
+            )
+        }
+    }
+
     fun insertIfNotDuplicate(expense: Expense, bypassDedup: Boolean = false): Expense? {
         val db = writableDatabase
-        if (!bypassDedup && expense.pkg != "manual") {
+        val now = System.currentTimeMillis()
+        val qrReplyEntry = isQrQuickReply(expense)
+
+        // 1. Reverse case: Bank alert saved first while user was typing into the QR popup
+        if (qrReplyEntry) {
+            db.rawQuery(
+                """
+                SELECT id, merchant, pkg, category FROM expenses
+                WHERE ABS(amount - ?) < 0.005
+                  AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt')
+                  AND ABS(timestamp - ?) <= 300000
+                ORDER BY timestamp DESC
+                """.trimIndent(),
+                arrayOf(expense.amount.toString(), expense.timestamp.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val existingId = c.getLong(0)
+                    val existingMerchant = c.getString(1)
+                    val existingPkg = c.getString(2)
+                    val existingCat = c.getString(3)
+                    if (isCompatibleQrWallet(expense.source, existingPkg)) {
+                        val userTypedNote = !isPlaceholderQrMerchant(expense.merchant, expense.source)
+                        val existingIsGeneric = existingMerchant.contains("QR Payment", ignoreCase = true) ||
+                            existingMerchant.equals("ShopeePay Payment", ignoreCase = true)
+                        if (userTypedNote && existingIsGeneric) {
+                            val cv = ContentValues().apply {
+                                put("merchant", expense.merchant)
+                                if (existingCat.equals("Other", ignoreCase = true) &&
+                                    !expense.category.equals("Other", ignoreCase = true)
+                                ) {
+                                    put("category", resolveExistingCategory(db, expense.category))
+                                }
+                            }
+                            db.update("expenses", cv, "id = ?", arrayOf(existingId.toString()))
+                            LiveSync.notifyDbChanged()
+                        }
+                        return null
+                    }
+                }
+            }
+        }
+
+        // 2. Normal auto-captured bank / wallet alert: check against recent QR Quick-Reply & other apps
+        if (!bypassDedup && !qrReplyEntry && expense.pkg != "manual" && expense.pkg != "manual_restored") {
+            // 2a. User typed QR amount first, and delayed bank/ShopeePay alert arrived up to 5 min later
+            db.rawQuery(
+                """
+                SELECT id, merchant, source, category FROM expenses
+                WHERE ABS(amount - ?) < 0.005
+                  AND (pkg = 'spay_qr_prompt' OR (pkg = 'manual' AND source LIKE '%QR%'))
+                  AND (ABS(timestamp - ?) <= 300000 OR ABS(timestamp - ?) <= 300000)
+                ORDER BY timestamp DESC
+                """.trimIndent(),
+                arrayOf(expense.amount.toString(), expense.timestamp.toString(), now.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val qrRowId = c.getLong(0)
+                    val qrMerchant = c.getString(1)
+                    val qrSource = c.getString(2)
+                    val qrCategory = c.getString(3)
+                    if (isCompatibleQrWallet(qrSource, expense.pkg)) {
+                        val cv = ContentValues().apply {
+                            // Mark row with the bank's package so it is paired once and cannot block a second purchase
+                            put("pkg", expense.pkg)
+                            if (isPlaceholderQrMerchant(qrMerchant, qrSource) && expense.merchant.isNotBlank()) {
+                                put("merchant", expense.merchant)
+                            }
+                            if (qrCategory.equals("Other", ignoreCase = true) &&
+                                !expense.category.equals("Other", ignoreCase = true)
+                            ) {
+                                put("category", resolveExistingCategory(db, expense.category))
+                            }
+                        }
+                        db.update("expenses", cv, "id = ?", arrayOf(qrRowId.toString()))
+                        LiveSync.notifyDbChanged()
+                        return null
+                    }
+                }
+            }
+
+            // 2b. Standard cross-app dedup (e.g. Samsung Pay NFC + Maybank Card within 90s) & 5s repost dedup
             val cursor = db.rawQuery(
                 """
                 SELECT id FROM expenses
                 WHERE ABS(amount - ?) < 0.005
                   AND (
-                    (pkg != ? AND pkg != 'manual' AND ABS(timestamp - ?) <= 90000)
+                    (pkg != ? AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt') AND ABS(timestamp - ?) <= 90000)
                     OR (pkg = ? AND merchant = ? AND ABS(timestamp - ?) <= 5000)
                   )
                 LIMIT 1
@@ -146,7 +267,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", nul
             if (isDuplicate) return null
         }
 
-        val finalCategory = if (expense.pkg == "manual") {
+        val finalCategory = if (bypassDedup || expense.pkg == "manual") {
             ensureCategorySaved(db, expense.category)
         } else {
             resolveExistingCategory(db, expense.category)
