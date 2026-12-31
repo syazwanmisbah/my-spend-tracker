@@ -40,7 +40,7 @@ private fun hasPostNotifPermission(context: Context): Boolean {
     } else true
 }
 
-private fun monthOf(timestamp: Long): YearMonth =
+fun monthOf(timestamp: Long): YearMonth =
     YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()))
 
 @Composable
@@ -60,6 +60,8 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showAddDialog by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
     var showDebugDialog by remember { mutableStateOf(false) }
+    var showInsights by remember { mutableStateOf(false) }
+    var detailsExpense by remember { mutableStateOf<Expense?>(null) }
     var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
     var editingExpense by remember {
         mutableStateOf(
@@ -239,6 +241,12 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 ) {
                     Text("Restore")
                 }
+                OutlinedButton(
+                    onClick = { showInsights = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Budget & Chart")
+                }
             }
 
             if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
@@ -318,7 +326,24 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     }
 
     editingExpense?.let { target ->
-        CategorizeDialog(db, target, categories, onDismiss = { editingExpense = null })
+        CategorizeDialog(
+            db = db,
+            target = target,
+            categories = categories,
+            onEditDetails = {
+                editingExpense = null
+                detailsExpense = target
+            },
+            onDismiss = { editingExpense = null }
+        )
+    }
+
+    detailsExpense?.let { target ->
+        EditExpenseDialog(db, target, onDismiss = { detailsExpense = null })
+    }
+
+    if (showInsights) {
+        InsightsDialog(db, expenses, categories, month ?: currentMonth, onDismiss = { showInsights = false })
     }
 
     if (showCategoriesDialog) {
