@@ -51,6 +51,15 @@ object TransactionParser {
         rxOpts
     )
 
+    private val spayExplicitQrRegex = Regex(
+        """\b(?:QR|DuitNow|Scan\s*(?:&|and)\s*Pay)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val cardNetworkWordRegex = Regex(
+        """\b(?:credit|debit|visa|mastercard|amex|card)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     // Terminators preserve internal dots in shop names such as "MR. D.I.Y. SDN. BHD."
     private val shopeePaidTo = Regex(
         """(?:You(?:'ve|’ve|\s+have)?\s+(?:successfully\s+|just\s+)?paid|Anda\s+telah\s+membayar)\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+(?:to|at|for|kepada)\s+(.+?)(?:\.?\s+(?:via|using|with)\b|\s+on\s+\d|\.\s+(?:You\b|Tap\b|View\b|Check\b|Thank\b|Order\b|Transaction\b|Sila\b|Terima\b)|\.?\s*REF:|!|$)""",
@@ -156,6 +165,7 @@ object TransactionParser {
             combined.contains("Convenient", true) ||
             combined.contains("Promo", true) ||
             combined.contains("Earn up to", true) ||
+            combined.contains("earned", true) && combined.contains("points", true) ||
             combined.contains("Cashback", true) ||
             combined.contains("Reward", true) ||
             combined.contains("Voucher", true) ||
@@ -170,6 +180,27 @@ object TransactionParser {
             combined.contains("OTP", true)
     }
 
+    /**
+     * True when a Samsung Wallet notification is a QR / MAE wallet payment (even if RM/MYR is visible),
+     * ensuring Samsung Wallet QR payments never count as any credit card.
+     */
+    fun isSamsungWalletQr(title: String, text: String): Boolean {
+        val cleanTitle = title.trim()
+        val combined = "$cleanTitle $text"
+        if (spayExplicitQrRegex.containsMatchIn(combined)) return true
+
+        val hasCardWord = cardNetworkWordRegex.containsMatchIn(cleanTitle)
+        if (!hasCardWord) {
+            if (Regex("""\bMAE\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) ||
+                cleanTitle.equals("Maybank", ignoreCase = true) ||
+                cleanTitle.equals("Maybank2u", ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun detectBlindQrProvider(pkg: String, title: String, text: String): String? {
         val cleanText = text.replace("\n", " ").trim()
         val combined = "$title $cleanText"
@@ -178,8 +209,10 @@ object TransactionParser {
 
         if (pkg == "com.samsung.android.spay" || pkg == "com.samsung.android.spayfw") {
             if (cleanText.isBlank() || isSpayPromo(title, cleanText)) return null
+            if (cardNetworkWordRegex.containsMatchIn(title) && !spayExplicitQrRegex.containsMatchIn(combined)) {
+                return null
+            }
 
-            // Require an actual payment-completion phrase so generic wallet alerts don't pop up
             val hasCompletionPhrase = combined.contains("Payment completed", true) ||
                 combined.contains("Payment complete", true) ||
                 combined.contains("Payment successful", true) ||
@@ -231,6 +264,44 @@ object TransactionParser {
         }
     }
 
+    private fun resolveMaeCardMethod(title: String, fullText: String): String {
+        // Extract only the "with your ..." card descriptor so shop names cannot trigger a card match
+        val cardTail = Regex("""\bwith\s+your\b.*$""", rxOpts).find(fullText)?.value.orEmpty()
+        val cardDescriptor = "$title $cardTail".trim()
+        return when (val match = CardAccountsRegistry.classifyCardText(cardDescriptor)) {
+            is CardMatchResult.Unique -> match.card.name
+            is CardMatchResult.Ambiguous -> ""
+            is CardMatchResult.None -> {
+                if (cardDescriptor.contains("debit", ignoreCase = true)) {
+                    CardAccountsRegistry.OTHER_NON_CARD_METHOD
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+
+    private fun resolveSamsungTapCardMethod(title: String): String {
+        val cleanTitle = title.trim()
+        val isGenericWalletTitle = cleanTitle.isBlank() ||
+            cleanTitle.equals("Samsung Wallet", ignoreCase = true) ||
+            cleanTitle.equals("Samsung Pay", ignoreCase = true)
+        if (isGenericWalletTitle) {
+            return ""
+        }
+        return when (val match = CardAccountsRegistry.classifyCardText(cleanTitle)) {
+            is CardMatchResult.Unique -> match.card.name
+            is CardMatchResult.Ambiguous -> ""
+            is CardMatchResult.None -> {
+                if (cleanTitle.contains("debit", ignoreCase = true)) {
+                    CardAccountsRegistry.OTHER_NON_CARD_METHOD
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+
     fun parse(pkg: String, title: String, text: String, timestamp: Long): Expense? {
         if (pkg !in allowedPackages || text.isBlank()) return null
 
@@ -242,21 +313,57 @@ object TransactionParser {
                 if (isMaeNonExpense(title, cleanText)) return null
 
                 maeCard.find(cleanText)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], "Maybank Card", pkg, timestamp)
+                    val cardMethod = resolveMaeCardMethod(title, cleanText)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = it.groupValues[2],
+                        source = "Maybank Card",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = cardMethod
+                    )
                 }
                 maeScanPay.find(cleanText)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], "MAE Scan & Pay", pkg, timestamp)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = it.groupValues[2],
+                        source = "MAE Scan & Pay",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    )
                 }
                 maePaidVariant.find(cleanText)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], "MAE Scan & Pay", pkg, timestamp)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = it.groupValues[2],
+                        source = "MAE Scan & Pay",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    )
                 }
                 maePaymentSuccessful.find(cleanText)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], "MAE Scan & Pay", pkg, timestamp)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = it.groupValues[2],
+                        source = "MAE Scan & Pay",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    )
                 }
                 maeTransferVariant.find(cleanText)?.let {
                     val recipient = it.groupValues[2]
                     if (recipient.contains("Touch n Go", true)) return null
-                    return make(it.groupValues[1], recipient, "MAE QR / Transfer", pkg, timestamp)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = recipient,
+                        source = "MAE QR / Transfer",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    )
                 }
 
                 val hasPaymentContext = title.contains("Scan", true) ||
@@ -274,7 +381,14 @@ object TransactionParser {
                             """\b(?:to|at)\s+(.+?)(?:\.?\s*REF:|\.\s+(?:View|Tap|Not\s+you)\b|$)""",
                             RegexOption.IGNORE_CASE
                         ).find(cleanText)?.groupValues?.get(1) ?: "MAE QR Payment"
-                        return make(amtMatch.groupValues[1], fallbackShop, "MAE Scan & Pay", pkg, timestamp)
+                        return make(
+                            raw = amtMatch.groupValues[1],
+                            merchant = fallbackShop,
+                            source = "MAE Scan & Pay",
+                            pkg = pkg,
+                            ts = timestamp,
+                            paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                        )
                     }
                 }
                 null
@@ -285,22 +399,51 @@ object TransactionParser {
                 val stripped = cleanText
                     .replace(Regex("""\.?\s*Tap\s+(?:for|to\s+view)\s+details\.?""", RegexOption.IGNORE_CASE), "")
                     .trim()
-                val walletSource = if (combined.contains("Shopee", true)) {
-                    "Samsung Pay (ShopeePay)"
-                } else {
-                    "Samsung Pay ($title)"
+
+                val isShopeeWallet = combined.contains("Shopee", ignoreCase = true)
+                val isQrWallet = !isShopeeWallet && isSamsungWalletQr(title, stripped)
+
+                val walletSource = when {
+                    isShopeeWallet -> "Samsung Pay (ShopeePay)"
+                    isQrWallet -> {
+                        if (combined.contains("Maybank", true) || combined.contains("MAE", true)) {
+                            "Maybank QR"
+                        } else {
+                            "Samsung Wallet QR"
+                        }
+                    }
+                    else -> "Samsung Pay (${title.ifBlank { "Card" }})"
+                }
+
+                // Never count Samsung Wallet QR or ShopeePay as any credit card, even if RM/MYR is visible
+                val autoMethod = when {
+                    isShopeeWallet -> ""
+                    isQrWallet -> CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    else -> resolveSamsungTapCardMethod(title)
                 }
 
                 spaySentence.find(stripped)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], walletSource, pkg, timestamp)
+                    return make(it.groupValues[1], it.groupValues[2], walletSource, pkg, timestamp, autoMethod)
                 }
                 spayMerchantFirst.find(stripped)?.let {
-                    val merch = it.groupValues[1].replace("Payment completed", "", ignoreCase = true).trim()
-                    return make(it.groupValues[2], merch.ifBlank { title.ifBlank { "Samsung Wallet" } }, walletSource, pkg, timestamp)
+                    val merch = it.groupValues[1]
+                        .replace("Payment completed", "", ignoreCase = true)
+                        .replace("QR payment", "", ignoreCase = true)
+                        .trim()
+                    val fallbackLabel = if (isQrWallet) walletSource else title.ifBlank { "Samsung Wallet" }
+                    return make(
+                        raw = it.groupValues[2],
+                        merchant = merch.ifBlank { fallbackLabel },
+                        source = walletSource,
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = autoMethod
+                    )
                 }
                 spayAmountFirst.find(stripped)?.let {
-                    val merch = it.groupValues[2].ifBlank { title.ifBlank { "Samsung Wallet QR" } }
-                    return make(it.groupValues[1], merch, walletSource, pkg, timestamp)
+                    val fallbackLabel = if (isQrWallet) walletSource else title.ifBlank { "Samsung Wallet" }
+                    val merch = it.groupValues[2].ifBlank { fallbackLabel }
+                    return make(it.groupValues[1], merch, walletSource, pkg, timestamp, autoMethod)
                 }
                 null
             }
@@ -312,6 +455,7 @@ object TransactionParser {
                     combined.contains("reload", true) ||
                     combined.contains("refund", true) ||
                     combined.contains("received RM", true) ||
+                    combined.contains("money received", true) ||
                     combined.contains("to you", true) ||
                     combined.contains("unpaid", true) ||
                     combined.contains("payment failed", true) ||
@@ -380,12 +524,26 @@ object TransactionParser {
 
             "com.cimb.cimbocto" -> {
                 cimbQr.find(cleanText)?.let {
-                    return make(it.groupValues[1], it.groupValues[2], "CIMB OCTO QR", pkg, timestamp)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = it.groupValues[2],
+                        source = "CIMB OCTO QR",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    )
                 }
                 cimbAcct.find(cleanText)?.let {
                     val recipient = it.groupValues[2]
                     if (recipient.contains("Touch n Go", true)) return null
-                    return make(it.groupValues[1], recipient, "CIMB OCTO Transfer", pkg, timestamp)
+                    return make(
+                        raw = it.groupValues[1],
+                        merchant = recipient,
+                        source = "CIMB OCTO Transfer",
+                        pkg = pkg,
+                        ts = timestamp,
+                        paymentMethod = CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                    )
                 }
                 null
             }
@@ -400,7 +558,14 @@ object TransactionParser {
         }
     }
 
-    private fun make(raw: String, merchant: String, source: String, pkg: String, ts: Long): Expense? {
+    private fun make(
+        raw: String,
+        merchant: String,
+        source: String,
+        pkg: String,
+        ts: Long,
+        paymentMethod: String = ""
+    ): Expense? {
         val amount = raw.replace(",", "").toDoubleOrNull() ?: return null
         val cleanMerchant = merchant
             .replace(Regex("""\*+"""), "")
@@ -414,7 +579,8 @@ object TransactionParser {
             source = source,
             pkg = pkg,
             timestamp = ts,
-            category = category
+            category = category,
+            paymentMethod = paymentMethod
         )
     }
 }
