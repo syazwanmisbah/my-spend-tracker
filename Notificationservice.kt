@@ -73,6 +73,7 @@ class ExpenseNotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         CardAccountsRegistry.init(applicationContext)
+        AppNotificationCenter.init(applicationContext)
         val active = try {
             activeNotifications ?: emptyArray()
         } catch (_: Exception) {
@@ -165,7 +166,8 @@ class ExpenseNotificationService : NotificationListenerService() {
         }
 
         if (parsedExpense != null) {
-            val saved = ExpenseDb.getInstance(applicationContext).insertIfNotDuplicate(parsedExpense)
+            val db = ExpenseDb.getInstance(applicationContext)
+            val saved = db.insertIfNotDuplicate(parsedExpense)
             if (shouldLogDebug) {
                 NotificationDebugLog.add(
                     applicationContext,
@@ -177,6 +179,8 @@ class ExpenseNotificationService : NotificationListenerService() {
             }
             if (saved != null) {
                 lastAutoExpenseAt = System.currentTimeMillis()
+                AppNotificationCenter.recordDetectedTransaction(applicationContext, saved)
+                AppNotificationCenter.checkAndRecordBudgetAlert(applicationContext, db, saved.category)
                 QrPromptHelper.cancelActivePrompt(applicationContext)
                 if (allowLoggedPopup || (allowInteractivePrompt && saved.needsCardSelection())) {
                     QrPromptHelper.showExpenseLoggedNotification(applicationContext, saved)
