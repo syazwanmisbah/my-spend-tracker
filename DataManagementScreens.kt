@@ -37,11 +37,6 @@ import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
 
-enum class BackupEntryMode {
-    OVERVIEW,
-    RESTORE
-}
-
 /**
  * Persists last backup and restore metadata in SharedPreferences so Backup & Restore,
  * Notification Centre reminders, and Settings share one reactive source of truth.
@@ -328,7 +323,7 @@ private fun inspectBackupJsonFile(
 }
 
 /**
- * Full-screen Backup & Restore dialog wrapper launched from Home Quick Actions or Settings.
+ * Full-screen unified Backup & Restore dialog wrapper launched from Home Quick Actions or Settings.
  */
 @Composable
 fun BackupRestoreDialog(
@@ -336,7 +331,6 @@ fun BackupRestoreDialog(
     allTransactions: List<Expense>,
     categories: List<CategoryItem>,
     creditCards: List<CreditCardAccount>,
-    initialMode: BackupEntryMode = BackupEntryMode.OVERVIEW,
     onDataRestored: (added: Int, skipped: Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
@@ -356,7 +350,6 @@ fun BackupRestoreDialog(
                 allTransactions = allTransactions,
                 categories = categories,
                 creditCards = creditCards,
-                initialMode = initialMode,
                 onDataRestored = onDataRestored,
                 onClose = onDismiss
             )
@@ -365,7 +358,7 @@ fun BackupRestoreDialog(
 }
 
 /**
- * Modern Fintech Backup & Restore Management Interface.
+ * Modern Unified Backup & Restore Management Interface.
  */
 @Composable
 fun BackupRestoreScreen(
@@ -373,7 +366,6 @@ fun BackupRestoreScreen(
     allTransactions: List<Expense>,
     categories: List<CategoryItem>,
     creditCards: List<CreditCardAccount>,
-    initialMode: BackupEntryMode = BackupEntryMode.OVERVIEW,
     onDataRestored: (added: Int, skipped: Int) -> Unit = { _, _ -> },
     onClose: (() -> Unit)? = null
 ) {
@@ -400,7 +392,6 @@ fun BackupRestoreScreen(
         }
     }
 
-    // Build current database snapshot metrics
     val currentSnapshot = remember(allTransactions, categories, creditCards, LiveSync.revision) {
         val json = db.exportBackup()
         val bytes = json.toByteArray(Charsets.UTF_8).size.toLong()
@@ -611,10 +602,9 @@ fun BackupRestoreScreen(
                     )
                 }
 
-                // 2. Primary Action Cards — Create Backup & Restore Backup
+                // 2. Unified Backup & Restore Hub Card
                 item(key = "backup_primary_actions") {
-                    BackupActionCardsSection(
-                        highlightRestore = (initialMode == BackupEntryMode.RESTORE),
+                    UnifiedBackupActionsCard(
                         snapshotSizeText = formatByteSize(currentSnapshot.sizeBytes),
                         txCount = currentSnapshot.transactionCount,
                         onCreateBackupClick = {
@@ -996,9 +986,11 @@ private fun BackupHeroCard(
     }
 }
 
+/**
+ * Single unified card housing both Create Backup and Restore Backup actions.
+ */
 @Composable
-private fun BackupActionCardsSection(
-    highlightRestore: Boolean,
+private fun UnifiedBackupActionsCard(
     snapshotSizeText: String,
     txCount: Int,
     onCreateBackupClick: () -> Unit,
@@ -1006,133 +998,123 @@ private fun BackupActionCardsSection(
 ) {
     val colors = SpendTheme.colors
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // Create Backup Action Card
-        Surface(
-            shape = RoundedCornerShape(SpendRadius.card),
-            color = colors.surfaceCard,
-            border = BorderStroke(
-                if (!highlightRestore) 1.5.dp else 1.dp,
-                if (!highlightRestore) colors.brandPrimary else colors.cardBorder
-            ),
+    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        // 1. Create Backup Row
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(SpendRadius.card))
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(SpendRadius.md))
                 .clickable { onCreateBackupClick() }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(colors.accentLavender),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(colors.accentLavender),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = SpendIcons.CloudUpload,
-                        contentDescription = "Create Backup",
-                        tint = colors.brandPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                Icon(
+                    imageVector = SpendIcons.CloudUpload,
+                    contentDescription = "Create Backup",
+                    tint = colors.brandPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Create Backup",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "$txCount records • ~$snapshotSizeText",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Create Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Save all $txCount records (~$snapshotSizeText) to a JSON file",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
 
-                Button(
-                    onClick = onCreateBackupClick,
-                    shape = RoundedCornerShape(SpendRadius.sm),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Export JSON",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (colors.isDark) Color(0xFF1A0942) else Color.White
-                    )
-                }
+            Button(
+                onClick = onCreateBackupClick,
+                shape = RoundedCornerShape(SpendRadius.sm),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Backup",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                )
             }
         }
 
-        // Restore Backup Action Card
-        Surface(
-            shape = RoundedCornerShape(SpendRadius.card),
-            color = colors.surfaceCard,
-            border = BorderStroke(
-                if (highlightRestore) 1.5.dp else 1.dp,
-                if (highlightRestore) colors.brandPrimary else colors.cardBorder
-            ),
+        Spacer(modifier = Modifier.height(12.dp))
+        Box(
             modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(SpendRadius.card))
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.divider)
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 2. Restore & Merge Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(SpendRadius.md))
                 .clickable { onRestoreBackupClick() }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(colors.surfaceSubtle),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(colors.surfaceSubtle),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = SpendIcons.CloudDownload,
-                        contentDescription = "Restore Backup",
-                        tint = colors.brandSecondary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                Icon(
+                    imageVector = SpendIcons.CloudDownload,
+                    contentDescription = "Restore Backup",
+                    tint = colors.brandSecondary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Restore Backup",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "Inspect & merge JSON",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Restore Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Inspect & merge a backup file without overwriting data",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
 
-                FilledTonalButton(
-                    onClick = onRestoreBackupClick,
-                    shape = RoundedCornerShape(SpendRadius.sm),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Select File",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
+            FilledTonalButton(
+                onClick = onRestoreBackupClick,
+                shape = RoundedCornerShape(SpendRadius.sm),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Restore",
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
     }
@@ -1307,7 +1289,7 @@ private fun LastBackupFileDetailsCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "No backup file has been exported from this device yet. Tap 'Create Backup' above to save a JSON backup file to Downloads, Documents, or Google Drive.",
+                    text = "No backup file has been exported from this device yet. Tap 'Backup' above to save a JSON backup file to Downloads, Documents, or Google Drive.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                     modifier = Modifier.padding(14.dp)
