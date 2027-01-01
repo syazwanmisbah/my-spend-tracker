@@ -4,10 +4,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.DecimalFormat
@@ -26,6 +32,16 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+
+const val ACCOUNT_FILTER_TOTAL_CARD_AND_QR = "__TOTAL_CARD_AND_QR__"
+
+fun accountFilterDisplayLabel(filterKey: String): String {
+    return if (filterKey.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true)) {
+        "Total Card + QR"
+    } else {
+        filterKey
+    }
+}
 
 private val MoneyGroupingFormat = DecimalFormat("#,##0.00", DecimalFormatSymbols(Locale.US))
 
@@ -51,6 +67,13 @@ data class QuickActionSpec(
     val onClick: () -> Unit
 )
 
+private data class AccountSummaryTileSpec(
+    val filterKey: String,
+    val label: String,
+    val amount: Double,
+    val isCombinedTotal: Boolean = false
+)
+
 /**
  * A. Top Bar + Purple Gradient Hero Dashboard Header
  */
@@ -61,6 +84,7 @@ fun DashboardHeroHeader(
     canGoForward: Boolean,
     heroSpending: Double,
     selectedCategory: String,
+    activeAccountFilterLabel: String? = null,
     transactionCount: Int,
     listenerOn: Boolean,
     amountsHidden: Boolean,
@@ -206,16 +230,23 @@ fun DashboardHeroHeader(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            val spendLabel = if (selectedCategory.equals("All", ignoreCase = true)) {
-                "TOTAL SPENDING"
-            } else {
-                "${selectedCategory.uppercase(Locale.US)} SPENDING"
+            val spendLabel = when {
+                activeAccountFilterLabel != null && !selectedCategory.equals("All", ignoreCase = true) ->
+                    "${activeAccountFilterLabel.uppercase(Locale.US)} • ${selectedCategory.uppercase(Locale.US)}"
+                activeAccountFilterLabel != null ->
+                    "${activeAccountFilterLabel.uppercase(Locale.US)} SPENDING"
+                selectedCategory.equals("All", ignoreCase = true) ->
+                    "OVERALL SPENDING (ALL METHODS)"
+                else ->
+                    "${selectedCategory.uppercase(Locale.US)} SPENDING"
             }
 
             Text(
                 text = spendLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = colors.onHeroSecondary
+                color = colors.onHeroSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -248,6 +279,227 @@ fun DashboardHeroHeader(
                     modifier = Modifier.clickable { onOpenListenerSettings() }
                 )
             }
+        }
+    }
+}
+
+/**
+ * Compact Monthly Card & QR Accounts Strip:
+ * Displays 1 figure per Credit Card, 1 for "Savings (QR)", and "Total Card + QR" (their exact sum).
+ */
+@Composable
+fun CardAndQrSummaryStrip(
+    monthLabel: String,
+    cardTotals: List<Pair<CreditCardAccount, Double>>,
+    savingsQrTotal: Double,
+    combinedTotal: Double,
+    activeAccountFilter: String,
+    unassignedCardCount: Int,
+    amountsHidden: Boolean,
+    onSelectAccountFilter: (String) -> Unit,
+    onManageCards: () -> Unit,
+    onResolveUnassigned: () -> Unit
+) {
+    val colors = SpendTheme.colors
+    val tiles = remember(cardTotals, savingsQrTotal, combinedTotal) {
+        buildList {
+            cardTotals.forEach { (card, total) ->
+                add(
+                    AccountSummaryTileSpec(
+                        filterKey = card.name,
+                        label = card.name,
+                        amount = total,
+                        isCombinedTotal = false
+                    )
+                )
+            }
+            add(
+                AccountSummaryTileSpec(
+                    filterKey = CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
+                    label = CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
+                    amount = savingsQrTotal,
+                    isCombinedTotal = false
+                )
+            )
+            add(
+                AccountSummaryTileSpec(
+                    filterKey = ACCOUNT_FILTER_TOTAL_CARD_AND_QR,
+                    label = "Total Card + QR",
+                    amount = combinedTotal,
+                    isCombinedTotal = true
+                )
+            )
+        }
+    }
+
+    FintechSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Card & QR Accounts • $monthLabel",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textSecondary
+            )
+
+            Surface(
+                shape = RoundedCornerShape(SpendRadius.pill),
+                color = colors.surfaceSubtle,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(SpendRadius.pill))
+                    .clickable { onManageCards() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = SpendIcons.CreditCard,
+                        contentDescription = "Manage Credit Cards",
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Cards (${cardTotals.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.brandPrimary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (tiles.size <= 3) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                tiles.forEach { tile ->
+                    val isSelected = activeAccountFilter.equals(tile.filterKey, ignoreCase = true)
+                    CompactAccountTile(
+                        spec = tile,
+                        selected = isSelected,
+                        amountsHidden = amountsHidden,
+                        onClick = { onSelectAccountFilter(tile.filterKey) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(tiles, key = { it.filterKey }) { tile ->
+                    val isSelected = activeAccountFilter.equals(tile.filterKey, ignoreCase = true)
+                    CompactAccountTile(
+                        spec = tile,
+                        selected = isSelected,
+                        amountsHidden = amountsHidden,
+                        onClick = { onSelectAccountFilter(tile.filterKey) },
+                        modifier = Modifier.widthIn(min = 114.dp, max = 152.dp)
+                    )
+                }
+            }
+        }
+
+        if (unassignedCardCount > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(SpendRadius.xs),
+                color = colors.warningContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(SpendRadius.xs))
+                    .clickable { onResolveUnassigned() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "⚠ $unassignedCardCount card ${if (unassignedCardCount == 1) "payment needs" else "payments need"} card selection",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Pick Card",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.brandPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactAccountTile(
+    spec: AccountSummaryTileSpec,
+    selected: Boolean,
+    amountsHidden: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = SpendTheme.colors
+    val bgColor = when {
+        selected -> colors.accentLavender
+        spec.isCombinedTotal -> colors.surfaceSubtle
+        else -> colors.background
+    }
+    val borderColor = when {
+        selected -> colors.brandPrimary
+        spec.isCombinedTotal -> colors.brandSecondary.copy(alpha = 0.35f)
+        else -> colors.cardBorder
+    }
+    val labelColor = when {
+        selected -> colors.brandPrimary
+        spec.isCombinedTotal -> colors.brandSecondary
+        else -> colors.textSecondary
+    }
+    val amountColor = if (selected) colors.brandPrimary else colors.textPrimary
+
+    Surface(
+        shape = RoundedCornerShape(SpendRadius.sm),
+        color = bgColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .clip(RoundedCornerShape(SpendRadius.sm))
+            .clickable { onClick() }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = spec.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected || spec.isCombinedTotal) FontWeight.Bold else FontWeight.Medium,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = formatFintechMoney(spec.amount, masked = amountsHidden),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = amountColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -622,7 +874,7 @@ fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * E. Fintech Transaction Card with Note Preview, Swipe-to-Delete & Accessible Menu
+ * E. Fintech Transaction Card with Account/Pick-Card Status, Swipe-to-Delete & Accessible Menu
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -632,9 +884,16 @@ fun ExpenseCard(
     amountsHidden: Boolean = ThemePreferences.hideAmounts,
     onCategorize: () -> Unit,
     onEditDetails: () -> Unit = onCategorize,
+    onPickCard: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val colors = SpendTheme.colors
+    @Suppress("UNUSED_VARIABLE")
+    val cardsRev = CardAccountsRegistry.revision
+    val activeCards = CardAccountsRegistry.getCards()
+    val needsCard = item.needsCardSelection(activeCards)
+    val isCardBill = item.isCreditCardBillPayment(activeCards)
+
     val catVisual = CategoryPalette.resolve(
         categoryName = if (item.isIncome) "Income" else item.category,
         isDark = colors.isDark
@@ -702,7 +961,10 @@ fun ExpenseCard(
                 .clickable { onEditDetails() },
             shape = RoundedCornerShape(SpendRadius.card),
             color = colors.surfaceCard,
-            border = BorderStroke(1.dp, colors.cardBorder)
+            border = BorderStroke(
+                1.dp,
+                if (needsCard) colors.warning.copy(alpha = 0.6f) else colors.cardBorder
+            )
         ) {
             Row(
                 modifier = Modifier
@@ -711,7 +973,6 @@ fun ExpenseCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Tapping icon badge opens quick 1-tap category picker
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -761,8 +1022,45 @@ fun ExpenseCard(
                             )
                         }
 
+                        if (needsCard && onPickCard != null) {
+                            Surface(
+                                shape = RoundedCornerShape(SpendRadius.xs),
+                                color = colors.warningContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(SpendRadius.xs))
+                                    .clickable { onPickCard() }
+                            ) {
+                                Text(
+                                    text = "Pick Card ▾",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.warning,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else if (isCardBill) {
+                            Surface(
+                                shape = RoundedCornerShape(SpendRadius.xs),
+                                color = colors.surfaceSubtle
+                            ) {
+                                Text(
+                                    text = "Card Bill",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        val methodSubtitle = if (needsCard) {
+                            sdf.format(Date(item.timestamp))
+                        } else {
+                            "${item.resolvedPaymentMethod()} • ${sdf.format(Date(item.timestamp))}"
+                        }
+
                         Text(
-                            text = "${item.resolvedPaymentMethod()} • ${sdf.format(Date(item.timestamp))}",
+                            text = methodSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -785,14 +1083,22 @@ fun ExpenseCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    val signedValue = if (item.isIncome) item.amount else -item.amount
-                    val amountColor = if (item.isIncome) colors.success else colors.textPrimary
+                    val signedValue = when {
+                        item.isIncome -> item.amount
+                        isCardBill -> item.amount
+                        else -> -item.amount
+                    }
+                    val amountColor = when {
+                        item.isIncome -> colors.success
+                        isCardBill -> colors.textSecondary
+                        else -> colors.textPrimary
+                    }
 
                     Text(
                         text = formatFintechMoney(
                             amount = signedValue,
                             masked = amountsHidden,
-                            showPlusForPositive = true
+                            showPlusForPositive = item.isIncome
                         ),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
@@ -817,6 +1123,24 @@ fun ExpenseCard(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false }
                         ) {
+                            if (onPickCard != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (needsCard) "Pick credit card" else "Change card / account")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = SpendIcons.CreditCard,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onPickCard()
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Edit transaction") },
                                 leadingIcon = {
@@ -865,6 +1189,488 @@ fun ExpenseCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * Dialog asking the user to pick the exact credit card when a notification is ambiguous or unrecognized.
+ */
+@Composable
+fun PickCardDialog(
+    target: Expense,
+    cards: List<CreditCardAccount>,
+    onAssignMethod: (String) -> Unit,
+    onManageCards: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SpendTheme.colors
+    val match = remember(target.source, cards) {
+        CardAccountsRegistry.classifyCardText(target.source, cards)
+    }
+    val ambiguousIds = remember(match) {
+        (match as? CardMatchResult.Ambiguous)?.candidates?.map { it.id }?.toSet().orEmpty()
+    }
+    val currentResolved = target.resolvedPaymentMethod()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("Select Card / Account")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${target.merchant} • ${formatFintechMoney(target.amount, masked = false)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Source: ${target.source}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(cards, key = { it.id }) { card ->
+                        val isSelected = currentResolved.equals(card.name, ignoreCase = true)
+                        val isCandidate = card.id in ambiguousIds
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) colors.accentLavender else colors.surfaceSubtle,
+                            border = if (isCandidate) BorderStroke(1.dp, colors.brandSecondary) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onAssignMethod(card.name)
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = SpendIcons.CreditCard,
+                                    contentDescription = null,
+                                    tint = colors.brandPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = card.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = colors.textPrimary
+                                    )
+                                    if (isCandidate) {
+                                        Text(
+                                            text = "Matched notification keyword",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.brandSecondary
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = SpendIcons.Check,
+                                        contentDescription = null,
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "pick_savings_qr") {
+                        val isSelected = currentResolved.equals(
+                            CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
+                            ignoreCase = true
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) colors.accentLavender else colors.surfaceSubtle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onAssignMethod(CardAccountsRegistry.SAVINGS_QR_ACCOUNT)
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = SpendIcons.Wallet,
+                                    contentDescription = null,
+                                    tint = colors.brandSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "pick_non_card") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceSubtle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onAssignMethod(CardAccountsRegistry.OTHER_NON_CARD_METHOD)
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = SpendIcons.Close,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = "Not a Credit Card (Exclude)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onManageCards()
+            }) {
+                Text("Manage Cards")
+            }
+        }
+    )
+}
+
+/**
+ * Add, Rename & Remove Credit Cards Sheet (stored in SharedPreferences & backed up to JSON;
+ * removing a card never deletes or modifies old records).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManageCardsSheet(
+    db: ExpenseDb,
+    cards: List<CreditCardAccount>,
+    onCardsChanged: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = SpendTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var showEditorForCard by remember { mutableStateOf<CreditCardAccount?>(null) }
+    var isAddingNew by remember { mutableStateOf(false) }
+    var pendingRemoveCard by remember { mutableStateOf<CreditCardAccount?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceCard,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Credit Cards",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+
+                FilledTonalButton(
+                    onClick = { isAddingNew = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = SpendIcons.Plus,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Add Card")
+                }
+            }
+
+            Text(
+                text = "Auto-Listener assigns a card only when a notification uniquely matches its keywords. Otherwise it asks you to pick. Removing a card leaves all past records untouched.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+
+            if (cards.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    color = colors.surfaceSubtle,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No credit cards configured. Tap 'Add Card' above to track a card alongside Savings (QR).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    cards.forEach { card ->
+                        Surface(
+                            shape = RoundedCornerShape(SpendRadius.md),
+                            color = colors.surfaceSubtle,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(colors.accentLavender),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = SpendIcons.CreditCard,
+                                        contentDescription = null,
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = card.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = if (card.keywords.isEmpty()) {
+                                            "Manual selection only (no auto-match keywords)"
+                                        } else {
+                                            "Match keywords: ${card.keywords.joinToString(", ")}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { showEditorForCard = card },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = SpendIcons.Edit,
+                                        contentDescription = "Rename or edit keywords",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { pendingRemoveCard = card },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = SpendIcons.Trash,
+                                        contentDescription = "Remove card",
+                                        tint = colors.danger,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(SpendRadius.md),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(
+                    text = "Done",
+                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    if (isAddingNew || showEditorForCard != null) {
+        val editing = showEditorForCard
+        var cardName by remember(editing) { mutableStateOf(editing?.name ?: "") }
+        var keywordsText by remember(editing) {
+            mutableStateOf(editing?.keywords?.joinToString(", ") ?: "")
+        }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = {
+                isAddingNew = false
+                showEditorForCard = null
+            },
+            title = { Text(if (editing != null) "Edit Credit Card" else "Add Credit Card") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = cardName,
+                        onValueChange = {
+                            cardName = it
+                            errorMsg = null
+                        },
+                        label = { Text("Card name (e.g. RHB Credit Card)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = keywordsText,
+                        onValueChange = { keywordsText = it },
+                        label = { Text("Notification keywords (comma-separated)") },
+                        placeholder = { Text("e.g. RHB Shell, 4821") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Tip: Use distinctive words from the notification title (e.g. 'RHB Shell' vs 'RHB World' if you carry two RHB cards).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    if (errorMsg != null) {
+                        Text(
+                            text = errorMsg!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val res = if (editing != null) {
+                        CardAccountsRegistry.updateCard(
+                            context = context,
+                            db = db,
+                            cardId = editing.id,
+                            rawNewName = cardName,
+                            rawKeywords = keywordsText
+                        )
+                    } else {
+                        CardAccountsRegistry.addCard(
+                            context = context,
+                            rawName = cardName,
+                            rawKeywords = keywordsText
+                        )
+                    }
+                    when (res) {
+                        CategorySaveResult.SUCCESS -> {
+                            onCardsChanged(if (editing != null) "Card updated" else "Card added")
+                            isAddingNew = false
+                            showEditorForCard = null
+                        }
+                        CategorySaveResult.DUPLICATE_NAME -> {
+                            errorMsg = "A card with this name already exists."
+                        }
+                        CategorySaveResult.INVALID_NAME -> {
+                            errorMsg = "Enter a valid card name."
+                        }
+                    }
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    isAddingNew = false
+                    showEditorForCard = null
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingRemoveCard?.let { card ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveCard = null },
+            title = { Text("Remove '${card.name}'?") },
+            text = {
+                Text(
+                    "Remove '${card.name}' from active card summaries? None of your existing transaction records will be deleted or changed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                    onClick = {
+                        CardAccountsRegistry.removeCard(context, card.id)
+                        pendingRemoveCard = null
+                        onCardsChanged("Removed '${card.name}'")
+                    }
+                ) {
+                    Text("Remove Card", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveCard = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -919,7 +1725,7 @@ fun EmptyTransactionsCard(
 
             Text(
                 text = when {
-                    hasActiveFilters -> "Try adjusting your search query, payment method, or date range."
+                    hasActiveFilters -> "Try adjusting your account filter, search query, or date range."
                     isAllTime -> "Make a card or QR payment for Auto-Listener to log it, or add one manually."
                     else -> "Nothing recorded for this month yet. Switch period or tap below to add one."
                 },
