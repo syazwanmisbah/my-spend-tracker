@@ -26,12 +26,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
 
 private fun isListenerEnabled(context: Context): Boolean {
@@ -56,6 +54,10 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(context) {
+        BackupPreferences.init(context)
+    }
+
     val initialPickCardId = remember {
         val act = context as? Activity
         val id = act?.intent?.getLongExtra("pick_card_expense_id", -1L) ?: -1L
@@ -78,6 +80,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showFilterSheet by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
     var showManageCardsSheet by remember { mutableStateOf(false) }
+    var backupDialogMode by remember { mutableStateOf<BackupEntryMode?>(null) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
@@ -107,41 +110,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            try {
-                val json = db.exportBackup()
-                val stream = context.contentResolver.openOutputStream(uri, "wt")
-                    ?: throw IllegalStateException("Unable to open backup destination")
-                stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                showMessage("Backup saved")
-            } catch (_: Exception) {
-                showMessage("Backup failed. Please try again.")
-            }
-        }
-    }
-
-    val restoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                val stream = context.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Unable to open backup file")
-                val json = stream.use { it.readBytes().toString(Charsets.UTF_8) }
-                val (added, skipped) = db.restoreBackup(json)
-                expenses = db.getAll()
-                categories = db.getCategories()
-                creditCards = CardAccountsRegistry.getCards(context)
-                showMessage("Restored: $added added, $skipped skipped")
-            } catch (_: Exception) {
-                showMessage("Restore failed: not a valid backup file. Nothing changed.")
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
             permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -158,7 +126,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         listenerOn = isListenerEnabled(context)
         notifPermOn = hasPostNotifPermission(context)
 
-        // Check if user tapped a "Which card did you use?" notification while app was alive
         val act = context as? Activity
         val nextCardId = act?.intent?.getLongExtra("pick_card_expense_id", -1L) ?: -1L
         if (nextCardId > 0) {
@@ -171,7 +138,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     val month = monthOffset?.let { currentMonth.plusMonths(it.toLong()) }
     val amountsHidden = ThemePreferences.hideAmounts
 
-    // Monthly Card & QR Account Totals — always computed for the selected month before list filters
+    // Monthly Card & QR Account Totals — computed for the selected month before list filters
     val summaryMonth = month ?: currentMonth
     val summaryMonthLabel = remember(summaryMonth) {
         summaryMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))
@@ -208,7 +175,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         expenses.filter { it.needsCardSelection(creditCards) }
     }
 
-    // Period-level transactions for Financial Overview cards (excludes income & card bill repayments from spending)
+    // Period-level transactions for Financial Overview cards
     val periodTransactions = remember(expenses, month) {
         if (month == null) expenses else expenses.filter { monthOf(it.timestamp) == month }
     }
@@ -240,7 +207,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    // Monthly budget usage (excludes income & credit card bill repayments)
+    // Monthly budget usage
     val budgetMonth = month ?: currentMonth
     val monthlyBudgetTotal = remember(categories) {
         categories.filter { it.budget > 0.0 }.sumOf { it.budget }
@@ -309,17 +276,12 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             QuickActionSpec(
                 label = "Backup",
                 icon = SpendIcons.CloudUpload,
-                onClick = {
-                    val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                    backupLauncher.launch("spend-backup-$date.json")
-                }
+                onClick = { backupDialogMode = BackupEntryMode.OVERVIEW }
             ),
             QuickActionSpec(
                 label = "Restore",
                 icon = SpendIcons.CloudDownload,
-                onClick = {
-                    restoreLauncher.launch(arrayOf("application/json", "text/json", "*/*"))
-                }
+                onClick = { backupDialogMode = BackupEntryMode.RESTORE }
             ),
             QuickActionSpec(
                 label = "Debug",
@@ -423,7 +385,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 )
             }
 
-            // A2. Compact Monthly Card & QR Accounts Strip (tap any account or Total Card + QR to filter)
+            // A2. Compact Monthly Card & QR Accounts Strip
             item(key = "card_and_qr_strip") {
                 CardAndQrSummaryStrip(
                     monthLabel = summaryMonthLabel,
@@ -622,7 +584,23 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    // Pick Card Dialog (for ambiguous/unrecognized card taps or quick account switching)
+    // Phase 7: Redesigned Backup & Restore Management Screen
+    backupDialogMode?.let { mode ->
+        BackupRestoreDialog(
+            db = db,
+            allTransactions = expenses,
+            categories = categories,
+            creditCards = creditCards,
+            initialMode = mode,
+            onDataRestored = { _, _ ->
+                expenses = db.getAll()
+                categories = db.getCategories()
+                creditCards = CardAccountsRegistry.getCards(context)
+            },
+            onDismiss = { backupDialogMode = null }
+        )
+    }
+
     pickingCardExpense?.let { target ->
         PickCardDialog(
             target = target,
@@ -636,7 +614,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Manage Credit Cards Sheet (Add, Rename, Remove without altering old records)
     if (showManageCardsSheet) {
         ManageCardsSheet(
             db = db,
@@ -644,7 +621,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             onCardsChanged = { msg ->
                 val updatedCards = CardAccountsRegistry.getCards(context)
                 creditCards = updatedCards
-                // Reset account filter only if user removed the card currently being filtered
                 val activeMethod = filterState.paymentMethod
                 if (!activeMethod.equals("All", ignoreCase = true) &&
                     !activeMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true) &&
@@ -660,7 +636,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Redesigned Auto-Listener & Diagnostics Screen
     listenerDialogTab?.let { startTab ->
         AutoListenerDialog(
             db = db,
