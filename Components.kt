@@ -775,12 +775,12 @@ fun QuickActionsRow(actions: List<QuickActionSpec>) {
                     color = colors.surfaceCard,
                     border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier
-                        .width(84.dp)
+                        .widthIn(min = 84.dp)
                         .clip(RoundedCornerShape(SpendRadius.md))
                         .clickable { action.onClick() }
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
