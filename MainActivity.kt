@@ -18,13 +18,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        resumeTick++
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
         extractNotificationDeepLinks(intent)
+        resumeTick++
     }
 
     private fun extractNotificationDeepLinks(sourceIntent: Intent?) {
