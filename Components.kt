@@ -94,10 +94,10 @@ fun DashboardHeroHeader(
     onToggleAllTime: () -> Unit,
     onToggleHideAmounts: () -> Unit,
     onOpenNotifications: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     onOpenListenerSettings: () -> Unit
 ) {
     val colors = SpendTheme.colors
-    val spacing = SpendTheme.spacing
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -105,7 +105,10 @@ fun DashboardHeroHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
                 Text(
                     text = "My Spend Tracker",
                     style = MaterialTheme.typography.titleLarge,
@@ -114,12 +117,13 @@ fun DashboardHeroHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "Personal Finance",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+
+                FintechStatusPill(
+                    label = if (listenerOn) "Auto-Listener Active" else "Listener Off",
+                    active = listenerOn,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(SpendRadius.pill))
+                        .clickable { onOpenListenerSettings() }
                 )
             }
 
@@ -127,21 +131,26 @@ fun DashboardHeroHeader(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                val pillText = if (spacing.isCompactScreen) {
-                    if (listenerOn) "Listener" else "Off"
-                } else {
-                    if (listenerOn) "Auto-Listener" else "Listener Off"
-                }
-
-                FintechStatusPill(
-                    label = pillText,
-                    active = listenerOn,
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(SpendRadius.pill))
-                        .clickable { onOpenListenerSettings() }
-                )
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { onToggleHideAmounts() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (amountsHidden) SpendIcons.EyeOff else SpendIcons.Eye,
+                            contentDescription = if (amountsHidden) "Show amounts" else "Hide amounts",
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
 
                 if (onOpenNotifications != null) {
                     Box(modifier = Modifier.size(42.dp)) {
@@ -183,22 +192,24 @@ fun DashboardHeroHeader(
                     }
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable { onToggleHideAmounts() }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (amountsHidden) SpendIcons.EyeOff else SpendIcons.Eye,
-                            contentDescription = if (amountsHidden) "Show amounts" else "Hide amounts",
-                            tint = colors.brandPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
+                if (onOpenSettings != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenSettings() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = SpendIcons.Settings,
+                                contentDescription = "Settings",
+                                tint = colors.brandPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }
