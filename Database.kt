@@ -16,6 +16,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 object LiveSync {
@@ -34,6 +35,449 @@ enum class CategorySaveResult {
     INVALID_NAME
 }
 
+data class CreditCardAccount(
+    val id: String,
+    val name: String,
+    val keywords: List<String>
+)
+
+sealed class CardMatchResult {
+    data class Unique(val card: CreditCardAccount) : CardMatchResult()
+    data class Ambiguous(val candidates: List<CreditCardAccount>) : CardMatchResult()
+    object None : CardMatchResult()
+}
+
+/**
+ * Persists user-managed credit cards in SharedPreferences (no SQLite schema change)
+ * and provides strict notification/source matching without guessing.
+ */
+object CardAccountsRegistry {
+    const val SAVINGS_QR_ACCOUNT = "Savings (QR)"
+    const val OTHER_NON_CARD_METHOD = "Other / Non-Card"
+
+    private const val PREFS_NAME = "spend_card_accounts_prefs"
+    private const val KEY_CARDS_JSON = "cards_json"
+    private const val KEY_SEEDED_INITIAL = "seeded_initial_rhb"
+
+    private val LOCK = Any()
+
+    private val GenericCardWords = setOf(
+        "credit", "card", "cards", "debit", "visa", "mastercard", "master",
+        "amex", "american", "express", "bank", "berhad", "bhd", "islamic",
+        "amanah", "platinum", "gold", "signature", "infinite", "world", "my"
+    )
+
+    private val RetailCobrandWords = setOf(
+        "shell", "petronas", "petron", "aeon", "shopee", "grab", "lazada",
+        "airasia", "watsons", "watson", "guardian", "ikea", "lotus", "giant"
+    )
+
+    private val KnownBankIssuersRegex = Regex(
+        """\b(?:rhb|maybank|mbb|cimb|hsbc|uob|ocbc|citibank|citi|hong\s*leong|hlb|ambank|public\s*bank|pbb|standard\s*chartered|scb|affin|alliance|bank\s*islam|bsn)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ExplicitCardBillRegex = Regex(
+        """\b(?:(?:credit\s*card|cc)\s*(?:bill|payment|repayment|settlement|payoff)|pay(?:ment)?\s+(?:for\s+|to\s+)?(?:credit\s*card|cc)|card\s+(?:repayment|settlement))\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CreditCardPhraseRegex = Regex(
+        """\bcredit\s*card\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CardBillIndicatorRegex = Regex(
+        """\b(?:credit|card|cards|cc|visa|mastercard|amex|bill|repayment|settlement)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    @Volatile
+    private var initialized = false
+
+    @Volatile
+    private var cachedCards: List<CreditCardAccount> = listOf(
+        CreditCardAccount(
+            id = "card_rhb_default",
+            name = "RHB Credit Card",
+            keywords = listOf("RHB")
+        )
+    )
+
+    var revision by mutableStateOf(0L)
+        private set
+
+    private fun bumpRevision() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            revision = System.currentTimeMillis()
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                revision = System.currentTimeMillis()
+            }
+        }
+        LiveSync.notifyDbChanged()
+    }
+
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(LOCK) {
+            if (initialized) return
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val seeded = prefs.getBoolean(KEY_SEEDED_INITIAL, false)
+            val rawJson = prefs.getString(KEY_CARDS_JSON, null)
+
+            if (!seeded && rawJson == null) {
+                val defaultCards = listOf(
+                    CreditCardAccount(
+                        id = "card_rhb_default",
+                        name = "RHB Credit Card",
+                        keywords = listOf("RHB")
+                    )
+                )
+                cachedCards = defaultCards
+                prefs.edit()
+                    .putBoolean(KEY_SEEDED_INITIAL, true)
+                    .putString(KEY_CARDS_JSON, serializeCards(defaultCards).toString())
+                    .apply()
+            } else if (rawJson != null) {
+                cachedCards = runCatching { parseCardsArray(JSONArray(rawJson)) }
+                    .getOrDefault(emptyList())
+                if (!seeded) {
+                    prefs.edit().putBoolean(KEY_SEEDED_INITIAL, true).apply()
+                }
+            } else {
+                cachedCards = emptyList()
+            }
+            initialized = true
+        }
+    }
+
+    fun getCards(context: Context? = null): List<CreditCardAccount> {
+        if (context != null && !initialized) {
+            init(context)
+        }
+        return cachedCards
+    }
+
+    fun parseKeywordsInput(rawKeywords: String, fallbackCardName: String): List<String> {
+        val explicit = rawKeywords
+            .split(',', ';', '\n')
+            .map { it.trim().replace(Regex("""\s+"""), " ") }
+            .filter { it.length >= 2 }
+            .distinctBy { it.lowercase(Locale.US) }
+        if (explicit.isNotEmpty()) return explicit
+
+        // Derive non-generic identifier phrase from card name if left blank
+        val strippedTokens = fallbackCardName
+            .trim()
+            .split(Regex("""[\s\-_/()]+"""))
+            .map { it.trim() }
+            .filter { token ->
+                token.length >= 2 && token.lowercase(Locale.US) !in GenericCardWords
+            }
+        val phrase = strippedTokens.joinToString(" ").trim()
+        return if (phrase.length >= 2) listOf(phrase) else emptyList()
+    }
+
+    fun addCard(
+        context: Context,
+        rawName: String,
+        rawKeywords: String = ""
+    ): CategorySaveResult {
+        init(context)
+        val cleanName = rawName.trim().replace(Regex("""\s+"""), " ")
+        if (!isValidCardName(cleanName)) return CategorySaveResult.INVALID_NAME
+
+        synchronized(LOCK) {
+            if (cachedCards.any { it.name.equals(cleanName, ignoreCase = true) }) {
+                return CategorySaveResult.DUPLICATE_NAME
+            }
+            val keywords = parseKeywordsInput(rawKeywords, cleanName)
+            val newCard = CreditCardAccount(
+                id = "card_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                name = cleanName,
+                keywords = keywords
+            )
+            val updated = cachedCards + newCard
+            persistLocked(context, updated)
+        }
+        bumpRevision()
+        return CategorySaveResult.SUCCESS
+    }
+
+    fun updateCard(
+        context: Context,
+        db: ExpenseDb,
+        cardId: String,
+        rawNewName: String,
+        rawKeywords: String
+    ): CategorySaveResult {
+        init(context)
+        val cleanNewName = rawNewName.trim().replace(Regex("""\s+"""), " ")
+        if (!isValidCardName(cleanNewName)) return CategorySaveResult.INVALID_NAME
+
+        var oldNameToCascade: String? = null
+        synchronized(LOCK) {
+            val target = cachedCards.firstOrNull { it.id == cardId }
+                ?: return CategorySaveResult.INVALID_NAME
+            val duplicate = cachedCards.any {
+                it.id != cardId && it.name.equals(cleanNewName, ignoreCase = true)
+            }
+            if (duplicate) return CategorySaveResult.DUPLICATE_NAME
+
+            val keywords = parseKeywordsInput(rawKeywords, cleanNewName)
+            val updated = cachedCards.map { card ->
+                if (card.id == cardId) {
+                    card.copy(name = cleanNewName, keywords = keywords)
+                } else {
+                    card
+                }
+            }
+            if (target.name != cleanNewName) {
+                oldNameToCascade = target.name
+            }
+            persistLocked(context, updated)
+        }
+
+        oldNameToCascade?.let { previousName ->
+            db.renamePaymentMethod(previousName, cleanNewName)
+        }
+        bumpRevision()
+        return CategorySaveResult.SUCCESS
+    }
+
+    /**
+     * Removes a card from active tracking without deleting or modifying any old records.
+     */
+    fun removeCard(context: Context, cardId: String) {
+        init(context)
+        var changed = false
+        synchronized(LOCK) {
+            val updated = cachedCards.filterNot { it.id == cardId }
+            if (updated.size != cachedCards.size) {
+                persistLocked(context, updated)
+                changed = true
+            }
+        }
+        if (changed) bumpRevision()
+    }
+
+    private fun isValidCardName(name: String): Boolean {
+        if (name.isBlank()) return false
+        val lower = name.lowercase(Locale.US)
+        return lower != "all" &&
+            lower != SAVINGS_QR_ACCOUNT.lowercase(Locale.US) &&
+            lower != OTHER_NON_CARD_METHOD.lowercase(Locale.US) &&
+            lower != "total card + qr"
+    }
+
+    private fun persistLocked(context: Context, cards: List<CreditCardAccount>) {
+        cachedCards = cards
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SEEDED_INITIAL, true)
+            .putString(KEY_CARDS_JSON, serializeCards(cards).toString())
+            .apply()
+    }
+
+    fun exportJsonArray(context: Context? = null): JSONArray {
+        val cards = getCards(context)
+        return serializeCards(cards)
+    }
+
+    private fun serializeCards(cards: List<CreditCardAccount>): JSONArray {
+        val arr = JSONArray()
+        for (card in cards) {
+            val kwArr = JSONArray()
+            card.keywords.forEach { kwArr.put(it) }
+            arr.put(
+                JSONObject()
+                    .put("id", card.id)
+                    .put("name", card.name)
+                    .put("keywords", kwArr)
+            )
+        }
+        return arr
+    }
+
+    fun parseCardsArray(arr: JSONArray): List<CreditCardAccount> {
+        val result = mutableListOf<CreditCardAccount>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val name = obj.getString("name").trim().replace(Regex("""\s+"""), " ")
+            if (!isValidCardName(name)) continue
+            if (result.any { it.name.equals(name, ignoreCase = true) }) continue
+            val id = obj.optString("id", "").trim().ifBlank {
+                "card_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            }
+            val kwArr = obj.optJSONArray("keywords")
+            val keywords = if (kwArr != null) {
+                (0 until kwArr.length())
+                    .map { idx -> kwArr.optString(idx, "").trim().replace(Regex("""\s+"""), " ") }
+                    .filter { it.length >= 2 }
+                    .distinctBy { it.lowercase(Locale.US) }
+            } else {
+                parseKeywordsInput("", name)
+            }
+            result.add(CreditCardAccount(id = id, name = name, keywords = keywords))
+        }
+        return result
+    }
+
+    /**
+     * Merges restored backup cards without deleting or overwriting existing cards.
+     */
+    fun mergeRestoredCards(context: Context, restored: List<CreditCardAccount>) {
+        if (restored.isEmpty()) return
+        init(context)
+        var changed = false
+        synchronized(LOCK) {
+            val current = cachedCards.toMutableList()
+            for (incoming in restored) {
+                val exists = current.any { it.name.equals(incoming.name, ignoreCase = true) }
+                if (!exists && isValidCardName(incoming.name)) {
+                    val safeId = if (current.any { it.id == incoming.id }) {
+                        "card_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    } else {
+                        incoming.id
+                    }
+                    current.add(incoming.copy(id = safeId))
+                    changed = true
+                }
+            }
+            if (changed) {
+                persistLocked(context, current)
+            }
+        }
+        if (changed) bumpRevision()
+    }
+
+    /**
+     * Matches text against configured credit cards. Returns Unique ONLY if exactly one card matches.
+     */
+    fun classifyCardText(
+        text: String,
+        cards: List<CreditCardAccount> = cachedCards
+    ): CardMatchResult {
+        val clean = text.trim()
+        if (clean.isBlank() || cards.isEmpty()) return CardMatchResult.None
+
+        val matches = cards.filter { card ->
+            card.keywords.any { kw -> keywordMatches(clean, kw) }
+        }
+        return when (matches.size) {
+            1 -> CardMatchResult.Unique(matches.first())
+            0 -> CardMatchResult.None
+            else -> CardMatchResult.Ambiguous(matches)
+        }
+    }
+
+    private fun keywordMatches(haystack: String, keyword: String): Boolean {
+        val cleanKw = keyword.trim()
+        if (cleanKw.isBlank()) return false
+        val pattern = cleanKw
+            .split(Regex("""\s+"""))
+            .joinToString("""\s+""") { Regex.escape(it) }
+        val regex = Regex("""(?<![A-Za-z0-9])$pattern(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+        return regex.containsMatchIn(haystack)
+    }
+
+    fun isExcludedWalletOrUtilitySource(source: String): Boolean {
+        val s = source.trim()
+        if (s.isBlank()) return true
+        return s.contains("Shopee", ignoreCase = true) ||
+            s.contains("TNG", ignoreCase = true) ||
+            s.contains("Touch n Go", ignoreCase = true) ||
+            s.contains("JustGo", ignoreCase = true) ||
+            s.contains("SMS", ignoreCase = true) ||
+            s.equals("Manual Entry", ignoreCase = true) ||
+            s.startsWith("Manual (", ignoreCase = true)
+    }
+
+    fun isSavingsQrSource(source: String): Boolean {
+        val s = source.trim()
+        if (s.isBlank() || isExcludedWalletOrUtilitySource(s)) return false
+
+        if (s.equals("MAE Scan & Pay", ignoreCase = true) ||
+            s.equals("MAE QR / Transfer", ignoreCase = true) ||
+            s.equals("CIMB OCTO QR", ignoreCase = true) ||
+            s.equals("CIMB OCTO Transfer", ignoreCase = true) ||
+            s.equals("Maybank QR", ignoreCase = true) ||
+            s.equals("Samsung Wallet QR", ignoreCase = true)
+        ) {
+            return true
+        }
+
+        if (s.startsWith("Samsung Pay (", ignoreCase = true)) {
+            val inner = s.removePrefix("Samsung Pay (").removeSuffix(")").trim()
+            val hasCardWord = Regex(
+                """\b(?:credit|debit|visa|mastercard|amex|card)\b""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(inner)
+            if (inner.contains("QR", ignoreCase = true) ||
+                inner.contains("DuitNow", ignoreCase = true) ||
+                (!hasCardWord && (inner.equals("MAE", ignoreCase = true) || inner.equals("Maybank", ignoreCase = true)))
+            ) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    fun isCardNotificationSource(source: String): Boolean {
+        val s = source.trim()
+        if (s.isBlank() || isExcludedWalletOrUtilitySource(s) || isSavingsQrSource(s)) return false
+        if (s.startsWith("Samsung Pay (", ignoreCase = true)) {
+            return !s.contains("Debit", ignoreCase = true)
+        }
+        if (s.equals("Maybank Card", ignoreCase = true)) {
+            return true
+        }
+        return false
+    }
+
+    fun isCreditCardBillRepayment(
+        expense: Expense,
+        cards: List<CreditCardAccount> = cachedCards
+    ): Boolean {
+        if (expense.isIncome) return false
+        val combinedText = "${expense.merchant} ${expense.notes}".trim()
+        if (combinedText.isBlank()) return false
+
+        if (ExplicitCardBillRegex.containsMatchIn(combinedText)) return true
+
+        // NFC card tap purchases on a physical/wallet terminal are spending, not bill repayments
+        val cleanPkg = expense.pkg.removePrefix("paired:")
+        val isNfcWalletTap = (cleanPkg == "com.samsung.android.spay" || cleanPkg == "com.samsung.android.spayfw") &&
+            !isSavingsQrSource(expense.source) &&
+            !expense.paymentMethod.equals(SAVINGS_QR_ACCOUNT, ignoreCase = true)
+        if (isNfcWalletTap) return false
+
+        if (CreditCardPhraseRegex.containsMatchIn(combinedText)) return true
+
+        if (!CardBillIndicatorRegex.containsMatchIn(combinedText)) return false
+
+        if (KnownBankIssuersRegex.containsMatchIn(combinedText)) return true
+
+        // Also check distinctive issuer tokens from user-added credit cards (excluding retail cobrands like Shell/AEON)
+        val customIssuerTokens = cards
+            .flatMap { it.keywords + it.name.split(Regex("""[\s\-_/()]+""")) }
+            .map { it.trim() }
+            .filter { token ->
+                val lower = token.lowercase(Locale.US)
+                token.length >= 3 &&
+                    lower !in GenericCardWords &&
+                    lower !in RetailCobrandWords &&
+                    !token.all { ch -> ch.isDigit() }
+            }
+            .distinctBy { it.lowercase(Locale.US) }
+
+        return customIssuerTokens.any { token -> keywordMatches(combinedText, token) }
+    }
+}
+
 data class Expense(
     val id: Long = 0,
     val amount: Double,
@@ -46,14 +490,90 @@ data class Expense(
     val paymentMethod: String = "",
     val notes: String = ""
 ) {
+    /**
+     * True when this record represents a repayment of a credit card bill rather than new spending.
+     */
+    fun isCreditCardBillPayment(
+        cards: List<CreditCardAccount> = CardAccountsRegistry.getCards()
+    ): Boolean {
+        return CardAccountsRegistry.isCreditCardBillRepayment(this, cards)
+    }
+
+    /**
+     * True only for genuine spending records (excludes income and credit card bill repayments).
+     */
+    fun isSpendingRecord(
+        cards: List<CreditCardAccount> = CardAccountsRegistry.getCards()
+    ): Boolean {
+        return !isIncome && !isCreditCardBillPayment(cards)
+    }
+
+    /**
+     * Resolves which tracked Home summary account this spending record belongs to:
+     * one of the active credit card names, "Savings (QR)", or null if excluded/unassigned.
+     */
+    fun resolvedTrackedAccount(
+        cards: List<CreditCardAccount> = CardAccountsRegistry.getCards()
+    ): String? {
+        if (!isSpendingRecord(cards)) return null
+        return resolveAccountFromMethodOrSource(cards)
+    }
+
+    private fun resolveAccountFromMethodOrSource(
+        cards: List<CreditCardAccount>
+    ): String? {
+        val explicit = paymentMethod.trim()
+        if (explicit.isNotBlank()) {
+            // Never overwrite or second-guess a non-blank payment_method
+            if (explicit.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true)) {
+                return CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+            }
+            cards.firstOrNull { it.name.equals(explicit, ignoreCase = true) }?.let { card ->
+                return card.name
+            }
+            return null
+        }
+
+        // Blank payment_method (older records or unresolved): infer strictly from source without guessing
+        if (CardAccountsRegistry.isExcludedWalletOrUtilitySource(source)) return null
+        if (CardAccountsRegistry.isSavingsQrSource(source)) {
+            return CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+        }
+        if (CardAccountsRegistry.isCardNotificationSource(source)) {
+            return when (val match = CardAccountsRegistry.classifyCardText(source, cards)) {
+                is CardMatchResult.Unique -> match.card.name
+                else -> null
+            }
+        }
+        return null
+    }
+
+    /**
+     * True when a card notification could not be uniquely matched to a single configured card
+     * and is waiting for the user to pick the card.
+     */
+    fun needsCardSelection(
+        cards: List<CreditCardAccount> = CardAccountsRegistry.getCards()
+    ): Boolean {
+        if (isIncome || paymentMethod.isNotBlank() || cards.isEmpty()) return false
+        if (isCreditCardBillPayment(cards)) return false
+        if (!CardAccountsRegistry.isCardNotificationSource(source)) return false
+        return CardAccountsRegistry.classifyCardText(source, cards) !is CardMatchResult.Unique
+    }
+
     fun resolvedPaymentMethod(): String {
-        if (paymentMethod.isNotBlank()) return paymentMethod
+        val explicit = paymentMethod.trim()
+        if (explicit.isNotBlank()) return explicit
+
+        val cards = CardAccountsRegistry.getCards()
+        resolveAccountFromMethodOrSource(cards)?.let { return it }
+
         return when {
             source.contains("Samsung Pay (ShopeePay)", ignoreCase = true) ||
                 source.contains("ShopeePay", ignoreCase = true) -> "ShopeePay"
-            source.contains("MAE", ignoreCase = true) -> "MAE QR"
+            CardAccountsRegistry.isSavingsQrSource(source) -> CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+            needsCardSelection(cards) -> "Pick Card"
             source.contains("Maybank Card", ignoreCase = true) -> "Maybank Card"
-            source.contains("Maybank", ignoreCase = true) -> "Maybank QR"
             source.contains("Samsung Pay", ignoreCase = true) ||
                 source.contains("Samsung Wallet", ignoreCase = true) -> "Samsung Wallet"
             source.contains("TNG", ignoreCase = true) -> "TNG eWallet"
@@ -77,6 +597,12 @@ data class CategoryItem(
 )
 
 class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 5) {
+
+    private val appContext: Context = context.applicationContext
+
+    init {
+        CardAccountsRegistry.init(appContext)
+    }
 
     companion object {
         private val DB_LOCK = Any()
@@ -149,7 +675,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         seedExtendedCategories(db)
     }
 
-    // Additive Phase 5 columns for custom category icons and colour swatches
     private fun addVersion5Schema(db: SQLiteDatabase) {
         runCatching {
             db.execSQL("ALTER TABLE categories ADD COLUMN icon_key TEXT NOT NULL DEFAULT ''")
@@ -213,6 +738,31 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("merchant", merchant)
         }
         writableDatabase.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+        LiveSync.notifyDbChanged()
+    }
+
+    fun assignPaymentMethod(expenseId: Long, paymentMethod: String) = synchronized(DB_LOCK) {
+        if (expenseId <= 0L) return
+        val cv = ContentValues().apply {
+            put("payment_method", paymentMethod.trim())
+        }
+        writableDatabase.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+        LiveSync.notifyDbChanged()
+    }
+
+    fun renamePaymentMethod(oldName: String, newName: String) = synchronized(DB_LOCK) {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim()
+        if (cleanOld.isBlank() || cleanNew.isBlank()) return
+        val cv = ContentValues().apply {
+            put("payment_method", cleanNew)
+        }
+        writableDatabase.update(
+            "expenses",
+            cv,
+            "payment_method = ? COLLATE NOCASE",
+            arrayOf(cleanOld)
+        )
         LiveSync.notifyDbChanged()
     }
 
@@ -284,11 +834,14 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val zone = ZoneId.systemDefault()
         val start = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val end = month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val spent = readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(amount), 0) FROM expenses " +
-                "WHERE is_income = 0 AND category = ? COLLATE NOCASE AND timestamp >= ? AND timestamp < ?",
-            arrayOf(category, start.toString(), end.toString())
-        ).use { c -> if (c.moveToFirst()) c.getDouble(0) else 0.0 }
+        val cards = CardAccountsRegistry.getCards(appContext)
+        val spent = getAll()
+            .filter { exp ->
+                exp.timestamp in start until end &&
+                    exp.category.equals(category, ignoreCase = true) &&
+                    exp.isSpendingRecord(cards)
+            }
+            .sumOf { it.amount }
         return when {
             spent > budget + 0.005 -> String.format(Locale.US, "⚠ %s over budget by RM %.2f", category, spent - budget)
             spent >= budget * 0.8 -> String.format(Locale.US, "⚠ %s at %.0f%% of budget", category, spent / budget * 100)
@@ -691,10 +1244,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
     }
 
-    /**
-     * Atomically updates a category's name, icon, colour, and notification pin status,
-     * cascading name changes across existing transactions and learned merchants.
-     */
     fun updateCategoryDetails(
         categoryId: Long,
         rawNewName: String,
@@ -776,10 +1325,6 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         LiveSync.notifyDbChanged()
     }
 
-    /**
-     * Deletes only categories that currently have zero transactions in `expenses`,
-     * excluding the protected 'Other' fallback category. Returns how many were deleted.
-     */
     fun deleteUnusedCategories(candidateNames: List<String>): Int = synchronized(DB_LOCK) {
         val targets = candidateNames
             .map { it.trim() }
@@ -851,8 +1396,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 shops.put(JSONObject().put("merchant", c.getString(0)).put("category", c.getString(1)))
             }
         }
+        val creditCards = CardAccountsRegistry.exportJsonArray(appContext)
         return JSONObject()
             .put("merchants", shops)
+            .put("credit_cards", creditCards)
             .put("app", "my-spend-tracker")
             .put("version", 1)
             .put("categories", cats)
@@ -889,6 +1436,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val o = shopArray.getJSONObject(i)
             o.getString("merchant") to o.getString("category")
         }
+        val restoredCards = root.optJSONArray("credit_cards")
+            ?.let { CardAccountsRegistry.parseCardsArray(it) }
+            ?: emptyList()
+
         val expenseArray = root.getJSONArray("expenses")
         val records = (0 until expenseArray.length()).map { i ->
             val o = expenseArray.getJSONObject(i)
@@ -1031,6 +1582,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         } finally {
             db.endTransaction()
         }
+        CardAccountsRegistry.mergeRestoredCards(appContext, restoredCards)
         getCategories()
         LiveSync.notifyDbChanged()
         return added to skipped
