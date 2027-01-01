@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,12 +94,7 @@ private fun readAppVersionSummary(context: Context): Pair<String, Long> {
         @Suppress("DEPRECATION")
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         val vName = info.versionName?.takeIf { it.isNotBlank() } ?: "1.0.0"
-        val vCode = if (Build.VERSION.SDK_INT >= 28) {
-            info.longVersionCode
-        } else {
-            @Suppress("DEPRECATION")
-            info.versionCode.toLong()
-        }
+        val vCode = PackageInfoCompat.getLongVersionCode(info)
         vName to vCode
     }.getOrDefault("1.0.0" to 1L)
 }
@@ -109,7 +105,7 @@ private fun formatShortDateTime(timestamp: Long, emptyText: String): String {
 }
 
 /**
- * Full-screen Settings dialog wrapper used before Phase 11 bottom navigation is attached.
+ * Full-screen Settings dialog wrapper.
  */
 @Composable
 fun SettingsDialog(
@@ -156,7 +152,7 @@ fun SettingsDialog(
 }
 
 /**
- * Organised Fintech Settings Screen (reusable directly as the Settings tab in Phase 11).
+ * Organised Fintech Settings Screen.
  */
 @Composable
 fun SettingsScreen(
@@ -363,7 +359,7 @@ fun SettingsScreen(
                             iconTint = colors.brandSecondary,
                             iconContainer = colors.accentLavender,
                             title = "Hide Financial Amounts",
-                            subtitle = "Mask currency totals and chart values (${currentCurrency} ••••)",
+                            subtitle = "Mask currency totals and chart values ($currentCurrency ••••)",
                             checked = amountsHidden,
                             onCheckedChange = { desired ->
                                 if (ThemePreferences.hideAmounts != desired) {
@@ -993,10 +989,11 @@ private fun SettingsActionRow(
     title: String,
     subtitle: String,
     trailingBadge: String? = null,
-    trailingBadgeColor: Color = SpendTheme.colors.brandPrimary,
+    trailingBadgeColor: Color? = null,
     onClick: () -> Unit
 ) {
     val colors = SpendTheme.colors
+    val resolvedBadgeColor = trailingBadgeColor ?: colors.brandPrimary
 
     Row(
         modifier = Modifier
@@ -1044,13 +1041,13 @@ private fun SettingsActionRow(
         if (trailingBadge != null) {
             Surface(
                 shape = RoundedCornerShape(SpendRadius.pill),
-                color = trailingBadgeColor.copy(alpha = 0.14f)
+                color = resolvedBadgeColor.copy(alpha = 0.14f)
             ) {
                 Text(
                     text = trailingBadge,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = trailingBadgeColor,
+                    color = resolvedBadgeColor,
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
