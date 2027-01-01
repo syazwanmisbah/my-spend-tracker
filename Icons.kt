@@ -73,7 +73,7 @@ object SpendIcons {
         close()
     }
 
-    // Core UI Icons
+    // Core UI & Navigation Icons
     val Eye: ImageVector = buildIcon("Eye") {
         stroke {
             moveTo(2f, 12f)
@@ -96,6 +96,69 @@ object SpendIcons {
             close()
             moveTo(4f, 4f)
             lineTo(20f, 20f)
+        }
+    }
+
+    val Settings: ImageVector = buildIcon("Settings") {
+        stroke(width = 2f) {
+            circlePath(12f, 12f, 2.7f)
+            circlePath(12f, 12f, 6.2f)
+            moveTo(12f, 3.1f)
+            lineTo(12f, 5.7f)
+            moveTo(12f, 18.3f)
+            lineTo(12f, 20.9f)
+            moveTo(3.1f, 12f)
+            lineTo(5.7f, 12f)
+            moveTo(18.3f, 12f)
+            lineTo(20.9f, 12f)
+            moveTo(16.4f, 7.6f)
+            lineTo(18.3f, 5.7f)
+            moveTo(5.7f, 18.3f)
+            lineTo(7.6f, 16.4f)
+            moveTo(16.4f, 16.4f)
+            lineTo(18.3f, 18.3f)
+            moveTo(5.7f, 5.7f)
+            lineTo(7.6f, 7.6f)
+        }
+    }
+
+    val Sun: ImageVector = buildIcon("Sun") {
+        stroke {
+            circlePath(12f, 12f, 4f)
+            moveTo(12f, 2.8f)
+            lineTo(12f, 5.2f)
+            moveTo(12f, 18.8f)
+            lineTo(12f, 21.2f)
+            moveTo(2.8f, 12f)
+            lineTo(5.2f, 12f)
+            moveTo(18.8f, 12f)
+            lineTo(21.2f, 12f)
+            moveTo(16.8f, 7.2f)
+            lineTo(18.5f, 5.5f)
+            moveTo(5.5f, 18.5f)
+            lineTo(7.2f, 16.8f)
+            moveTo(16.8f, 16.8f)
+            lineTo(18.5f, 18.5f)
+            moveTo(5.5f, 5.5f)
+            lineTo(7.2f, 7.2f)
+        }
+    }
+
+    val Moon: ImageVector = buildIcon("Moon") {
+        stroke {
+            moveTo(20.5f, 14.5f)
+            arcTo(8.9f, 8.9f, 0f, isMoreThanHalf = true, isPositiveArc = true, 9.5f, 3.5f)
+            arcTo(8.0f, 8.0f, 0f, isMoreThanHalf = false, isPositiveArc = false, 20.5f, 14.5f)
+            close()
+        }
+    }
+
+    val Info: ImageVector = buildIcon("Info") {
+        stroke {
+            circlePath(12f, 12f, 8.8f)
+            moveTo(12f, 11.2f)
+            lineTo(12f, 16.2f)
+            circlePath(12f, 7.8f, 0.6f)
         }
     }
 
