@@ -95,13 +95,11 @@ fun FintechBottomNavBar(
                     val selected = selectedTab == tab
                     val pillColor by animateColorAsState(
                         targetValue = if (selected) colors.accentLavender else Color.Transparent,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "nav_pill_bg"
+                        animationSpec = tween(durationMillis = 180)
                     )
                     val contentColor by animateColorAsState(
                         targetValue = if (selected) colors.brandPrimary else colors.textSecondary,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "nav_content_tint"
+                        animationSpec = tween(durationMillis = 180)
                     )
                     val interactionSource = remember { MutableInteractionSource() }
 
@@ -386,12 +384,10 @@ fun AppNavigationShell(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
         ) {
             Crossfade(
                 targetState = selectedTab,
-                animationSpec = tween(durationMillis = 180),
-                label = "main_tab_crossfade"
+                animationSpec = tween(durationMillis = 180)
             ) { tab ->
                 when (tab) {
                     AppTab.HOME -> {
