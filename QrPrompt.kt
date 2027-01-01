@@ -19,6 +19,8 @@ object QrPromptHelper {
     const val LOGGED_CHANNEL_ID = "expense_logged_alerts"
     const val KEY_REPLY = "key_qr_reply"
     const val KEY_CATEGORY_REPLY = "key_category_reply"
+    const val KEY_CARD_REPLY = "key_card_reply"
+    private const val NOT_A_CARD_CHOICE = "Not a Credit Card"
 
     private var activeQrNotifId: Int = -1
 
@@ -96,6 +98,9 @@ object QrPromptHelper {
     fun showExpenseLoggedNotification(context: Context, expense: Expense) {
         if (!canPostNotifications(context) || expense.id <= 0L) return
 
+        CardAccountsRegistry.init(context)
+        val cards = CardAccountsRegistry.getCards(context)
+
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel(
@@ -106,6 +111,13 @@ object QrPromptHelper {
         )
 
         val notifId = 20000 + (expense.id % 50000).toInt()
+
+        // Ask the user to pick the card whenever a card notification does not uniquely match one card
+        if (expense.needsCardSelection(cards)) {
+            showCardSelectionNotification(context, nm, notifId, expense, cards)
+            return
+        }
+
         val db = ExpenseDb.getInstance(context)
         val allCats = db.getCategories()
 
@@ -131,12 +143,13 @@ object QrPromptHelper {
         )
 
         val amtFormatted = String.format(Locale.US, "RM %.2f", expense.amount)
+        val accountLabel = expense.resolvedTrackedAccount(cards) ?: expense.resolvedPaymentMethod()
         val builder = NotificationCompat.Builder(context, LOGGED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle("Logged $amtFormatted • ${expense.merchant}")
             .setContentText(
                 db.budgetWarning(expense.category)
-                    ?: "Category: ${expense.category} (${expense.source}) • Tap to change"
+                    ?: "Category: ${expense.category} ($accountLabel) • Tap to change"
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(contentPending)
@@ -187,6 +200,127 @@ object QrPromptHelper {
         nm.notify(notifId, builder.build())
     }
 
+    private fun showCardSelectionNotification(
+        context: Context,
+        nm: NotificationManager,
+        notifId: Int,
+        expense: Expense,
+        cards: List<CreditCardAccount>
+    ) {
+        val candidateCards = when (val match = CardAccountsRegistry.classifyCardText(expense.source, cards)) {
+            is CardMatchResult.Ambiguous -> match.candidates
+            else -> cards
+        }
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            putExtra("pick_card_expense_id", expense.id)
+        }
+        val immutableFlag = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val contentPending = PendingIntent.getActivity(
+            context,
+            notifId * 10 + 5,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+        )
+
+        val amtFormatted = String.format(Locale.US, "RM %.2f", expense.amount)
+        val builder = NotificationCompat.Builder(context, LOGGED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Which card did you use? • $amtFormatted")
+            .setContentText("${expense.merchant} — Pick your credit card (tap for all options)")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentPending)
+            .setAutoCancel(true)
+
+        val quickCards = candidateCards.take(2)
+        quickCards.forEachIndexed { index, card ->
+            val cardIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
+                action = "com.personal.spendtracker.SET_CARD_${expense.id}_$index"
+                putExtra("action_mode", "set_card_direct")
+                putExtra("notif_id", notifId)
+                putExtra("expense_id", expense.id)
+                putExtra("card_name", card.name)
+            }
+            val cardPending = PendingIntent.getBroadcast(
+                context,
+                notifId * 10 + 3 + index,
+                cardIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+            )
+            builder.addAction(0, card.name, cardPending)
+        }
+
+        if (candidateCards.size <= 2) {
+            val nonCardIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
+                action = "com.personal.spendtracker.SET_NON_CARD_${expense.id}"
+                putExtra("action_mode", "set_card_direct")
+                putExtra("notif_id", notifId)
+                putExtra("expense_id", expense.id)
+                putExtra("card_name", CardAccountsRegistry.OTHER_NON_CARD_METHOD)
+            }
+            val nonCardPending = PendingIntent.getBroadcast(
+                context,
+                notifId * 10 + 7,
+                nonCardIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+            )
+            builder.addAction(0, NOT_A_CARD_CHOICE, nonCardPending)
+        } else {
+            val remainingChoices = (candidateCards.drop(2).map { it.name } + NOT_A_CARD_CHOICE)
+                .take(5)
+                .map { it as CharSequence }
+                .toTypedArray()
+
+            val pickCardIntent = Intent(context, QrQuickReplyReceiver::class.java).apply {
+                action = "com.personal.spendtracker.PICK_CARD_INPUT_${expense.id}"
+                putExtra("action_mode", "set_card_input")
+                putExtra("notif_id", notifId)
+                putExtra("expense_id", expense.id)
+            }
+            val mutableFlag = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+            val pickCardPending = PendingIntent.getBroadcast(
+                context,
+                notifId * 10 + 8,
+                pickCardIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+            )
+            val cardRemote = RemoteInput.Builder(KEY_CARD_REPLY)
+                .setLabel("Pick card")
+                .setChoices(remainingChoices)
+                .build()
+
+            val moreCardsAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_edit,
+                "More Cards ▾",
+                pickCardPending
+            ).addRemoteInput(cardRemote).build()
+
+            builder.addAction(moreCardsAction)
+        }
+
+        nm.notify(notifId, builder.build())
+    }
+
+    fun resolveCardReplySelection(context: Context, rawChoice: String): String? {
+        val clean = rawChoice.trim()
+        if (clean.isBlank()) return null
+        if (clean.equals(NOT_A_CARD_CHOICE, ignoreCase = true) ||
+            clean.equals(CardAccountsRegistry.OTHER_NON_CARD_METHOD, ignoreCase = true)
+        ) {
+            return CardAccountsRegistry.OTHER_NON_CARD_METHOD
+        }
+        if (clean.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true)) {
+            return CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+        }
+        val cards = CardAccountsRegistry.getCards(context)
+        cards.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it.name }
+        return when (val match = CardAccountsRegistry.classifyCardText(clean, cards)) {
+            is CardMatchResult.Unique -> match.card.name
+            else -> null
+        }
+    }
+
     /**
      * Extracts amount and merchant cleanly even for numbered shop names ("99 Speedmart 15.80",
      * "7-Eleven 12.50") and thousands commas ("1,250.00").
@@ -195,7 +329,6 @@ object QrPromptHelper {
         val trimmed = reply.trim()
         if (trimmed.isBlank()) return null
 
-        // 1. Explicit RM / MYR prefix wins directly
         val explicitRm = Regex(
             """(?i)\b(?:RM|MYR)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:[.,]\d{1,2})?)\b"""
         ).find(trimmed)
@@ -206,7 +339,6 @@ object QrPromptHelper {
             }
         }
 
-        // 2. Standalone numeric tokens (ignores hyphenated names like 7-Eleven or 7-11)
         val tokenRegex = Regex(
             """(?<!\S)(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+[.,]\d{1,2}|\d+)(?!\S)"""
         )
@@ -275,6 +407,13 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                 val (amount, merchant) = parsed
                 val initialCategory = TransactionParser.suggestCategory(merchant, provider)
 
+                // Auto-assign MAE / Samsung Wallet QR popups to "Savings (QR)"; keep ShopeePay QR excluded
+                val autoPaymentMethod = if (CardAccountsRegistry.isSavingsQrSource(provider)) {
+                    CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                } else {
+                    ""
+                }
+
                 val saved = db.insertIfNotDuplicate(
                     Expense(
                         amount = amount,
@@ -282,7 +421,8 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                         source = provider,
                         pkg = "manual",
                         timestamp = System.currentTimeMillis(),
-                        category = initialCategory
+                        category = initialCategory,
+                        paymentMethod = autoPaymentMethod
                     ),
                     bypassDedup = true
                 )
@@ -320,6 +460,29 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     confirmCategoryUpdated(context, nm, notifId, db.getExpenseById(expenseId), chosenCat)
                 }
             }
+
+            "set_card_direct" -> {
+                val expenseId = intent.getLongExtra("expense_id", -1L)
+                val chosenCard = intent.getStringExtra("card_name").orEmpty().trim()
+                if (expenseId > 0 && chosenCard.isNotBlank()) {
+                    db.assignPaymentMethod(expenseId, chosenCard)
+                    confirmCardAssigned(context, nm, notifId, db.getExpenseById(expenseId), chosenCard)
+                }
+            }
+
+            "set_card_input" -> {
+                val expenseId = intent.getLongExtra("expense_id", -1L)
+                val rawReply = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(QrPromptHelper.KEY_CARD_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                val resolvedCard = QrPromptHelper.resolveCardReplySelection(context, rawReply)
+                if (expenseId > 0 && resolvedCard != null) {
+                    db.assignPaymentMethod(expenseId, resolvedCard)
+                    confirmCardAssigned(context, nm, notifId, db.getExpenseById(expenseId), resolvedCard)
+                }
+            }
         }
     }
 
@@ -340,6 +503,33 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
             .setContentTitle(title)
             .setContentText(ExpenseDb.getInstance(context).budgetWarning(category) ?: "Category: $category")
             .setTimeoutAfter(2200L)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(notifId, confirm)
+    }
+
+    private fun confirmCardAssigned(
+        context: Context,
+        nm: NotificationManager,
+        notifId: Int,
+        expense: Expense?,
+        assignedMethod: String
+    ) {
+        val title = if (expense != null) {
+            String.format(Locale.US, "Saved RM %.2f • %s", expense.amount, expense.merchant)
+        } else {
+            "Account Updated"
+        }
+        val subtitle = if (assignedMethod.equals(CardAccountsRegistry.OTHER_NON_CARD_METHOD, ignoreCase = true)) {
+            "Excluded from credit card spending"
+        } else {
+            "Account: $assignedMethod"
+        }
+        val confirm = NotificationCompat.Builder(context, QrPromptHelper.LOGGED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_save)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setTimeoutAfter(2400L)
             .setAutoCancel(true)
             .build()
         nm.notify(notifId, confirm)
