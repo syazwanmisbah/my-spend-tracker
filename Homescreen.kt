@@ -1,6 +1,7 @@
 package com.personal.spendtracker
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +30,7 @@ import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -54,8 +56,16 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    val initialPickCardId = remember {
+        val act = context as? Activity
+        val id = act?.intent?.getLongExtra("pick_card_expense_id", -1L) ?: -1L
+        act?.intent?.removeExtra("pick_card_expense_id")
+        id
+    }
+
     var expenses by remember { mutableStateOf(db.getAll()) }
     var categories by remember { mutableStateOf(db.getCategories()) }
+    var creditCards by remember { mutableStateOf(CardAccountsRegistry.getCards(context)) }
     var selectedFilter by remember { mutableStateOf("All") }
     var filterState by remember { mutableStateOf(TransactionFilterState()) }
 
@@ -67,11 +77,17 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showAddTransaction by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
+    var showManageCardsSheet by remember { mutableStateOf(false) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
     var fullEditExpense by remember { mutableStateOf<Expense?>(null) }
     var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
+    var pickingCardExpense by remember {
+        mutableStateOf(
+            if (initialPickCardId > 0) db.getExpenseById(initialPickCardId) else null
+        )
+    }
     var quickCategorizeExpense by remember {
         mutableStateOf(
             if (initialPickExpenseId > 0) db.getExpenseById(initialPickExpenseId) else null
@@ -118,6 +134,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 val (added, skipped) = db.restoreBackup(json)
                 expenses = db.getAll()
                 categories = db.getCategories()
+                creditCards = CardAccountsRegistry.getCards(context)
                 showMessage("Restored: $added added, $skipped skipped")
             } catch (_: Exception) {
                 showMessage("Restore failed: not a valid backup file. Nothing changed.")
@@ -131,21 +148,67 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    LaunchedEffect(resumeTick, LiveSync.revision) {
+    LaunchedEffect(resumeTick, LiveSync.revision, CardAccountsRegistry.revision) {
         expenses = db.getAll()
         categories = db.getCategories()
+        creditCards = CardAccountsRegistry.getCards(context)
         if (selectedFilter != "All" && categories.none { it.name.equals(selectedFilter, true) }) {
             selectedFilter = "All"
         }
         listenerOn = isListenerEnabled(context)
         notifPermOn = hasPostNotifPermission(context)
+
+        // Check if user tapped a "Which card did you use?" notification while app was alive
+        val act = context as? Activity
+        val nextCardId = act?.intent?.getLongExtra("pick_card_expense_id", -1L) ?: -1L
+        if (nextCardId > 0) {
+            act?.intent?.removeExtra("pick_card_expense_id")
+            pickingCardExpense = db.getExpenseById(nextCardId)
+        }
     }
 
     val currentMonth = remember(resumeTick) { YearMonth.now() }
     val month = monthOffset?.let { currentMonth.plusMonths(it.toLong()) }
     val amountsHidden = ThemePreferences.hideAmounts
 
-    // Period-level transactions for Financial Overview cards
+    // Monthly Card & QR Account Totals — always computed for the selected month before list filters
+    val summaryMonth = month ?: currentMonth
+    val summaryMonthLabel = remember(summaryMonth) {
+        summaryMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))
+    }
+    val summaryMonthTransactions = remember(expenses, summaryMonth) {
+        expenses.filter { monthOf(it.timestamp) == summaryMonth }
+    }
+
+    val cardTotals = remember(summaryMonthTransactions, creditCards) {
+        creditCards.map { card ->
+            val sum = summaryMonthTransactions
+                .filter { exp ->
+                    exp.resolvedTrackedAccount(creditCards)?.equals(card.name, ignoreCase = true) == true
+                }
+                .sumOf { it.amount }
+            card to sum
+        }
+    }
+
+    val savingsQrTotal = remember(summaryMonthTransactions, creditCards) {
+        summaryMonthTransactions
+            .filter { exp ->
+                exp.resolvedTrackedAccount(creditCards)
+                    ?.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true) == true
+            }
+            .sumOf { it.amount }
+    }
+
+    val totalCardAndQr = remember(cardTotals, savingsQrTotal) {
+        cardTotals.sumOf { it.second } + savingsQrTotal
+    }
+
+    val unassignedCardTransactions = remember(expenses, creditCards) {
+        expenses.filter { it.needsCardSelection(creditCards) }
+    }
+
+    // Period-level transactions for Financial Overview cards (excludes income & card bill repayments from spending)
     val periodTransactions = remember(expenses, month) {
         if (month == null) expenses else expenses.filter { monthOf(it.timestamp) == month }
     }
@@ -154,51 +217,55 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         periodTransactions.filter { it.isIncome }.sumOf { it.amount }
     }
 
-    val periodExpenses = remember(periodTransactions) {
-        periodTransactions.filter { !it.isIncome }.sumOf { it.amount }
+    val periodExpenses = remember(periodTransactions, creditCards) {
+        periodTransactions.filter { it.isSpendingRecord(creditCards) }.sumOf { it.amount }
     }
 
     // Filtered + Sorted list for Recent Transactions & Hero total
-    val filteredExpenses = remember(expenses, month, selectedFilter, filterState) {
+    val filteredExpenses = remember(expenses, month, selectedFilter, filterState, creditCards) {
         filterAndSortTransactions(
             allExpenses = expenses,
             headerMonth = month,
             selectedCategory = selectedFilter,
-            filterState = filterState
+            filterState = filterState,
+            creditCards = creditCards
         )
     }
 
-    val heroSpending = remember(filteredExpenses, filterState.typeFilter) {
+    val heroSpending = remember(filteredExpenses, filterState.typeFilter, creditCards) {
         if (filterState.typeFilter == TransactionTypeFilter.INCOME_ONLY) {
             filteredExpenses.filter { it.isIncome }.sumOf { it.amount }
         } else {
-            filteredExpenses.filter { !it.isIncome }.sumOf { it.amount }
+            filteredExpenses.filter { it.isSpendingRecord(creditCards) }.sumOf { it.amount }
         }
     }
 
-    // Monthly budget usage
+    // Monthly budget usage (excludes income & credit card bill repayments)
     val budgetMonth = month ?: currentMonth
     val monthlyBudgetTotal = remember(categories) {
         categories.filter { it.budget > 0.0 }.sumOf { it.budget }
     }
-    val monthlyBudgetSpent = remember(expenses, categories, budgetMonth) {
+    val monthlyBudgetSpent = remember(expenses, categories, budgetMonth, creditCards) {
         val budgetedNames = categories
             .filter { it.budget > 0.0 }
             .map { it.name.lowercase(Locale.US) }
             .toSet()
         expenses.filter {
-            !it.isIncome &&
+            it.isSpendingRecord(creditCards) &&
                 monthOf(it.timestamp) == budgetMonth &&
                 it.category.lowercase(Locale.US) in budgetedNames
         }.sumOf { it.amount }
     }
 
-    val availablePaymentMethods = remember(expenses) {
+    val availablePaymentMethods = remember(expenses, creditCards) {
         val merged = LinkedHashSet<String>()
-        DefaultPaymentMethods.forEach { merged.add(it) }
+        buildPaymentMethodOptions(creditCards).forEach { merged.add(it) }
         expenses.forEach { exp ->
             val resolved = exp.resolvedPaymentMethod().trim()
-            if (resolved.isNotBlank() && merged.none { it.equals(resolved, ignoreCase = true) }) {
+            if (resolved.isNotBlank() &&
+                !resolved.equals("Pick Card", ignoreCase = true) &&
+                merged.none { it.equals(resolved, ignoreCase = true) }
+            ) {
                 merged.add(resolved)
             }
         }
@@ -277,6 +344,13 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
 
     val showYearOnCards = month == null || filterState.datePreset != DateRangePreset.SELECTED_PERIOD
     val hasActiveConstraints = filterState.hasAnyConstraint(selectedFilter)
+    val activeAccountLabel = remember(filterState.paymentMethod) {
+        if (filterState.paymentMethod.equals("All", ignoreCase = true)) {
+            null
+        } else {
+            accountFilterDisplayLabel(filterState.paymentMethod)
+        }
+    }
 
     Scaffold(
         containerColor = colors.background,
@@ -306,7 +380,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 top = 14.dp,
                 bottom = 96.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(spacing.sectionGap)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // A. Dashboard Header & Hero Card
             item(key = "hero_header") {
@@ -316,6 +390,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                     canGoForward = (monthOffset ?: 0) < 0,
                     heroSpending = heroSpending,
                     selectedCategory = selectedFilter,
+                    activeAccountFilterLabel = activeAccountLabel,
                     transactionCount = filteredExpenses.size,
                     listenerOn = listenerOn,
                     amountsHidden = amountsHidden,
@@ -348,6 +423,31 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 )
             }
 
+            // A2. Compact Monthly Card & QR Accounts Strip (tap any account or Total Card + QR to filter)
+            item(key = "card_and_qr_strip") {
+                CardAndQrSummaryStrip(
+                    monthLabel = summaryMonthLabel,
+                    cardTotals = cardTotals,
+                    savingsQrTotal = savingsQrTotal,
+                    combinedTotal = totalCardAndQr,
+                    activeAccountFilter = filterState.paymentMethod,
+                    unassignedCardCount = unassignedCardTransactions.size,
+                    amountsHidden = amountsHidden,
+                    onSelectAccountFilter = { tappedKey ->
+                        val nextMethod = if (filterState.paymentMethod.equals(tappedKey, ignoreCase = true)) {
+                            "All"
+                        } else {
+                            tappedKey
+                        }
+                        filterState = filterState.copy(paymentMethod = nextMethod)
+                    },
+                    onManageCards = { showManageCardsSheet = true },
+                    onResolveUnassigned = {
+                        pickingCardExpense = unassignedCardTransactions.firstOrNull()
+                    }
+                )
+            }
+
             if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
                 item(key = "notif_perm_banner") {
                     Surface(
@@ -371,7 +471,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                                     color = colors.brandPrimary
                                 )
                                 Text(
-                                    text = "Tap to allow logged payment & blind-QR popups",
+                                    text = "Tap to allow logged payment, card-picker & blind-QR popups",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary
                                 )
@@ -514,11 +614,50 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                         amountsHidden = amountsHidden,
                         onCategorize = { quickCategorizeExpense = item },
                         onEditDetails = { fullEditExpense = item },
+                        onPickCard = { pickingCardExpense = item },
                         onDelete = { pendingDeleteExpense = item }
                     )
                 }
             }
         }
+    }
+
+    // Pick Card Dialog (for ambiguous/unrecognized card taps or quick account switching)
+    pickingCardExpense?.let { target ->
+        PickCardDialog(
+            target = target,
+            cards = creditCards,
+            onAssignMethod = { chosenMethod ->
+                db.assignPaymentMethod(target.id, chosenMethod)
+                showMessage("Account set to $chosenMethod")
+            },
+            onManageCards = { showManageCardsSheet = true },
+            onDismiss = { pickingCardExpense = null }
+        )
+    }
+
+    // Manage Credit Cards Sheet (Add, Rename, Remove without altering old records)
+    if (showManageCardsSheet) {
+        ManageCardsSheet(
+            db = db,
+            cards = creditCards,
+            onCardsChanged = { msg ->
+                val updatedCards = CardAccountsRegistry.getCards(context)
+                creditCards = updatedCards
+                // Reset account filter only if user removed the card currently being filtered
+                val activeMethod = filterState.paymentMethod
+                if (!activeMethod.equals("All", ignoreCase = true) &&
+                    !activeMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true) &&
+                    !activeMethod.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true) &&
+                    updatedCards.none { it.name.equals(activeMethod, ignoreCase = true) } &&
+                    expenses.none { it.resolvedPaymentMethod().equals(activeMethod, ignoreCase = true) }
+                ) {
+                    filterState = filterState.copy(paymentMethod = "All")
+                }
+                showMessage(msg)
+            },
+            onDismiss = { showManageCardsSheet = false }
+        )
     }
 
     // Redesigned Auto-Listener & Diagnostics Screen
@@ -540,6 +679,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             allExpenses = expenses,
             existingTransaction = null,
             defaultCategory = selectedFilter,
+            defaultPaymentMethod = filterState.paymentMethod,
             onSaved = { saved ->
                 val savedMonth = monthOf(saved.timestamp)
                 if (monthOffset != null && month != savedMonth && filterState.datePreset == DateRangePreset.SELECTED_PERIOD) {
@@ -626,9 +766,12 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     }
 
     if (showInsights) {
+        val chartTransactions = remember(expenses, creditCards) {
+            expenses.filter { it.isIncome || it.isSpendingRecord(creditCards) }
+        }
         InsightsDialog(
             db = db,
-            expenses = expenses,
+            expenses = chartTransactions,
             categories = categories,
             month = month ?: currentMonth,
             onDismiss = { showInsights = false }
