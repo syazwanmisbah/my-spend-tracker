@@ -84,6 +84,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showBackupRestoreDialog by remember { mutableStateOf(false) }
     var showCsvExportDialog by remember { mutableStateOf(false) }
     var showNotificationsDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
@@ -137,7 +138,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    // Keep Notification Centre alerts (budget thresholds, backup reminders & system status) synchronized
+    // Keep Notification Centre alerts synchronized
     LaunchedEffect(
         expenses,
         categories,
@@ -297,6 +298,11 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 onClick = { showCsvExportDialog = true }
             ),
             QuickActionSpec(
+                label = "Settings",
+                icon = SpendIcons.Settings,
+                onClick = { showSettingsDialog = true }
+            ),
+            QuickActionSpec(
                 label = "Debug",
                 icon = SpendIcons.Terminal,
                 onClick = { listenerDialogTab = ListenerTab.DEBUG }
@@ -324,6 +330,20 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             null
         } else {
             accountFilterDisplayLabel(filterState.paymentMethod)
+        }
+    }
+
+    fun handleCardsListUpdated() {
+        val updatedCards = CardAccountsRegistry.getCards(context)
+        creditCards = updatedCards
+        val activeMethod = filterState.paymentMethod
+        if (!activeMethod.equals("All", ignoreCase = true) &&
+            !activeMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true) &&
+            !activeMethod.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true) &&
+            updatedCards.none { it.name.equals(activeMethod, ignoreCase = true) } &&
+            expenses.none { it.resolvedPaymentMethod().equals(activeMethod, ignoreCase = true) }
+        ) {
+            filterState = filterState.copy(paymentMethod = "All")
         }
     }
 
@@ -396,6 +416,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                     },
                     onToggleHideAmounts = { ThemePreferences.toggleHideAmounts(context) },
                     onOpenNotifications = { showNotificationsDialog = true },
+                    onOpenSettings = { showSettingsDialog = true },
                     onOpenListenerSettings = { listenerDialogTab = ListenerTab.OVERVIEW }
                 )
             }
@@ -599,6 +620,24 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
+    // Phase 10: Organised Settings Screen
+    if (showSettingsDialog) {
+        SettingsDialog(
+            db = db,
+            allTransactions = expenses,
+            categories = categories,
+            creditCards = creditCards,
+            resumeTick = resumeTick,
+            onOpenListener = { tab -> listenerDialogTab = tab },
+            onOpenNotifications = { showNotificationsDialog = true },
+            onOpenBackupRestore = { showBackupRestoreDialog = true },
+            onOpenCsvExport = { showCsvExportDialog = true },
+            onOpenCategories = { showCategoriesDialog = true },
+            onCardsChanged = { handleCardsListUpdated() },
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
+
     // Phase 9: Notification Centre
     if (showNotificationsDialog) {
         NotificationCentreDialog(
@@ -659,17 +698,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             db = db,
             cards = creditCards,
             onCardsChanged = { msg ->
-                val updatedCards = CardAccountsRegistry.getCards(context)
-                creditCards = updatedCards
-                val activeMethod = filterState.paymentMethod
-                if (!activeMethod.equals("All", ignoreCase = true) &&
-                    !activeMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true) &&
-                    !activeMethod.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true) &&
-                    updatedCards.none { it.name.equals(activeMethod, ignoreCase = true) } &&
-                    expenses.none { it.resolvedPaymentMethod().equals(activeMethod, ignoreCase = true) }
-                ) {
-                    filterState = filterState.copy(paymentMethod = "All")
-                }
+                handleCardsListUpdated()
                 showMessage(msg)
             },
             onDismiss = { showManageCardsSheet = false }
