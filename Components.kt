@@ -88,13 +88,16 @@ fun DashboardHeroHeader(
     transactionCount: Int,
     listenerOn: Boolean,
     amountsHidden: Boolean,
+    unreadNotificationCount: Int = 0,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onToggleAllTime: () -> Unit,
     onToggleHideAmounts: () -> Unit,
+    onOpenNotifications: (() -> Unit)? = null,
     onOpenListenerSettings: () -> Unit
 ) {
     val colors = SpendTheme.colors
+    val spacing = SpendTheme.spacing
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -102,31 +105,83 @@ fun DashboardHeroHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "My Spend Tracker",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "Personal Finance",
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val pillText = if (spacing.isCompactScreen) {
+                    if (listenerOn) "Listener" else "Off"
+                } else {
+                    if (listenerOn) "Auto-Listener" else "Listener Off"
+                }
+
                 FintechStatusPill(
-                    label = if (listenerOn) "Auto-Listener" else "Listener Off",
+                    label = pillText,
                     active = listenerOn,
                     modifier = Modifier
                         .clip(RoundedCornerShape(SpendRadius.pill))
                         .clickable { onOpenListenerSettings() }
                 )
+
+                if (onOpenNotifications != null) {
+                    Box(modifier = Modifier.size(42.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceCard,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .align(Alignment.Center)
+                                .clip(CircleShape)
+                                .clickable { onOpenNotifications() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = SpendIcons.Bell,
+                                    contentDescription = "Notifications",
+                                    tint = colors.brandPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        if (unreadNotificationCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(SpendRadius.pill),
+                                color = colors.danger,
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            ) {
+                                Text(
+                                    text = if (unreadNotificationCount > 9) "9+" else unreadNotificationCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Surface(
                     shape = CircleShape,
