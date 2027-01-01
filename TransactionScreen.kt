@@ -73,7 +73,7 @@ data class TransactionFilterState(
     val activeFilterCount: Int
         get() {
             var count = 0
-            if (paymentMethod != "All") count++
+            if (!paymentMethod.equals("All", ignoreCase = true)) count++
             if (typeFilter != TransactionTypeFilter.ALL) count++
             if (datePreset != DateRangePreset.SELECTED_PERIOD) count++
             return count
@@ -102,16 +102,38 @@ data class TransactionFilterState(
 }
 
 val DefaultPaymentMethods = listOf(
-    "MAE QR",
+    CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
     "ShopeePay",
-    "Samsung Wallet",
-    "Maybank Card",
     "TNG eWallet",
-    "CIMB OCTO",
     "Cash",
     "Bank Transfer",
-    "Card"
+    CardAccountsRegistry.OTHER_NON_CARD_METHOD
 )
+
+fun buildPaymentMethodOptions(
+    cards: List<CreditCardAccount> = CardAccountsRegistry.getCards(),
+    currentSelection: String = ""
+): List<String> {
+    val ordered = mutableListOf<String>()
+    cards.forEach { card ->
+        if (ordered.none { it.equals(card.name, ignoreCase = true) }) {
+            ordered.add(card.name)
+        }
+    }
+    DefaultPaymentMethods.forEach { method ->
+        if (ordered.none { it.equals(method, ignoreCase = true) }) {
+            ordered.add(method)
+        }
+    }
+    val cleanSelection = currentSelection.trim()
+    if (cleanSelection.isNotBlank() &&
+        !cleanSelection.equals("Pick Card", ignoreCase = true) &&
+        ordered.none { it.equals(cleanSelection, ignoreCase = true) }
+    ) {
+        ordered.add(0, cleanSelection)
+    }
+    return ordered
+}
 
 private val IncomePresetCategories = listOf(
     "Salary",
@@ -123,13 +145,14 @@ private val IncomePresetCategories = listOf(
 )
 
 /**
- * Applies period/date-range, category, payment method, type, search query, and sort order.
+ * Applies period/date-range, category, tracked account / payment method, type, search query, and sort order.
  */
 fun filterAndSortTransactions(
     allExpenses: List<Expense>,
     headerMonth: YearMonth?,
     selectedCategory: String,
-    filterState: TransactionFilterState
+    filterState: TransactionFilterState,
+    creditCards: List<CreditCardAccount> = CardAccountsRegistry.getCards()
 ): List<Expense> {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
@@ -162,6 +185,9 @@ fun filterAndSortTransactions(
     }
 
     val q = filterState.searchQuery.trim().lowercase(Locale.US)
+    val filterMethod = filterState.paymentMethod.trim()
+    val isFilteringTrackedAccount = filterMethod.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true) ||
+        creditCards.any { it.name.equals(filterMethod, ignoreCase = true) }
 
     val filtered = allExpenses.filter { item ->
         // 1. Date / Period check
@@ -185,10 +211,18 @@ fun filterAndSortTransactions(
             item.category.equals(selectedCategory, ignoreCase = true)
         if (!matchesCategory) return@filter false
 
-        // 4. Payment Method check
+        // 4. Account / Payment Method check
         val resolvedMethod = item.resolvedPaymentMethod()
-        val matchesPayment = filterState.paymentMethod.equals("All", ignoreCase = true) ||
-            resolvedMethod.equals(filterState.paymentMethod, ignoreCase = true)
+        val trackedAccount = item.resolvedTrackedAccount(creditCards)
+        val matchesPayment = when {
+            filterMethod.isBlank() || filterMethod.equals("All", ignoreCase = true) -> true
+            filterMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true) ->
+                trackedAccount != null
+            isFilteringTrackedAccount ->
+                trackedAccount?.equals(filterMethod, ignoreCase = true) == true
+            else ->
+                resolvedMethod.equals(filterMethod, ignoreCase = true)
+        }
         if (!matchesPayment) return@filter false
 
         // 5. Search query check
@@ -274,7 +308,6 @@ fun TransactionSearchAndFilterBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Search Field
             Surface(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(SpendRadius.md),
@@ -337,7 +370,6 @@ fun TransactionSearchAndFilterBar(
                 }
             }
 
-            // Sort Button + Dropdown
             Box {
                 val isNonDefaultSort = filterState.sortOption != TransactionSortOption.DATE_DESC
                 Surface(
@@ -404,7 +436,6 @@ fun TransactionSearchAndFilterBar(
                 }
             }
 
-            // Filter Button with Active Count Badge
             val activeCount = filterState.activeFilterCount
             Surface(
                 shape = RoundedCornerShape(SpendRadius.md),
@@ -446,7 +477,6 @@ fun TransactionSearchAndFilterBar(
             }
         }
 
-        // Active Filter Summary Pills (when Payment Method, Type, or Date Range filter is active)
         val dateChipLabel = filterState.dateRangeLabel()
         if (filterState.activeFilterCount > 0) {
             LazyRow(
@@ -464,7 +494,7 @@ fun TransactionSearchAndFilterBar(
                 if (!filterState.paymentMethod.equals("All", ignoreCase = true)) {
                     item(key = "active_method") {
                         ActiveFilterPill(
-                            label = filterState.paymentMethod,
+                            label = accountFilterDisplayLabel(filterState.paymentMethod),
                             onRemove = onClearPaymentFilter
                         )
                     }
@@ -524,7 +554,7 @@ private fun ActiveFilterPill(label: String, onRemove: () -> Unit) {
 }
 
 /**
- * Multi-Filter & Sort Modal Bottom Sheet (Category, Payment Method, Type, Date Range, Sort)
+ * Multi-Filter & Sort Modal Bottom Sheet (Category, Account / Payment Method, Type, Date Range, Sort)
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -589,7 +619,6 @@ fun TransactionFilterSheet(
                 }
             }
 
-            // 1. Transaction Type
             FilterSectionBlock(title = "Transaction Type") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -606,7 +635,6 @@ fun TransactionFilterSheet(
                 }
             }
 
-            // 2. Date Range
             FilterSectionBlock(title = "Date Range") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -643,26 +671,24 @@ fun TransactionFilterSheet(
                 }
             }
 
-            // 3. Payment Method
-            FilterSectionBlock(title = "Payment Method") {
+            FilterSectionBlock(title = "Account / Payment Method") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val methods = remember(availablePaymentMethods) {
-                        listOf("All") + availablePaymentMethods
+                        listOf("All", ACCOUNT_FILTER_TOTAL_CARD_AND_QR) + availablePaymentMethods
                     }
-                    methods.forEach { method ->
+                    methods.forEach { methodKey ->
                         SelectablePill(
-                            label = method,
-                            selected = draftPayment.equals(method, ignoreCase = true),
-                            onClick = { draftPayment = method }
+                            label = accountFilterDisplayLabel(methodKey),
+                            selected = draftPayment.equals(methodKey, ignoreCase = true),
+                            onClick = { draftPayment = methodKey }
                         )
                     }
                 }
             }
 
-            // 4. Category
             FilterSectionBlock(title = "Category") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -678,7 +704,6 @@ fun TransactionFilterSheet(
                 }
             }
 
-            // 5. Sort Order
             FilterSectionBlock(title = "Sort By") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -856,6 +881,7 @@ fun TransactionEditorDialog(
     allExpenses: List<Expense>,
     existingTransaction: Expense? = null,
     defaultCategory: String = "Food",
+    defaultPaymentMethod: String = CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
     onRequestDelete: ((Expense) -> Unit)? = null,
     onSaved: (Expense) -> Unit,
     onDismiss: () -> Unit
@@ -864,6 +890,13 @@ fun TransactionEditorDialog(
     val colors = SpendTheme.colors
     val zone = remember { ZoneId.systemDefault() }
     val isEditing = existingTransaction != null
+
+    val creditCards = remember(CardAccountsRegistry.revision) {
+        CardAccountsRegistry.getCards(context)
+    }
+    val initialNeedsCard = remember(existingTransaction, creditCards) {
+        existingTransaction?.needsCardSelection(creditCards) == true
+    }
 
     var isIncome by remember(existingTransaction) {
         mutableStateOf(existingTransaction?.isIncome ?: false)
@@ -883,10 +916,21 @@ fun TransactionEditorDialog(
                 else categories.firstOrNull()?.name ?: "Food"
         )
     }
-    var selectedPaymentMethod by remember(existingTransaction) {
-        mutableStateOf(
-            existingTransaction?.resolvedPaymentMethod() ?: "MAE QR"
-        )
+    var selectedPaymentMethod by remember(existingTransaction, defaultPaymentMethod) {
+        val initial = when {
+            existingTransaction == null -> {
+                if (!defaultPaymentMethod.equals("All", ignoreCase = true) &&
+                    !defaultPaymentMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true)
+                ) {
+                    defaultPaymentMethod
+                } else {
+                    CardAccountsRegistry.SAVINGS_QR_ACCOUNT
+                }
+            }
+            existingTransaction.needsCardSelection(creditCards) -> ""
+            else -> existingTransaction.resolvedPaymentMethod()
+        }
+        mutableStateOf(initial)
     }
     val initialDateTime = remember(existingTransaction) {
         val ts = existingTransaction?.timestamp ?: System.currentTimeMillis()
@@ -906,6 +950,7 @@ fun TransactionEditorDialog(
     var showTimePicker by remember { mutableStateOf(false) }
     var showNewCategoryPrompt by remember { mutableStateOf(false) }
     var showCustomMethodPrompt by remember { mutableStateOf(false) }
+    var showManageCardsSheet by remember { mutableStateOf(false) }
 
     val amountFocusRequester = remember { FocusRequester() }
     LaunchedEffect(isEditing) {
@@ -914,7 +959,6 @@ fun TransactionEditorDialog(
         }
     }
 
-    // Recent distinct merchants for 1-tap auto-fill
     val recentMerchants = remember(allExpenses, isIncome) {
         val ignored = setOf(
             "manual expense", "income", "mae qr payment", "shopeepay payment",
@@ -943,12 +987,8 @@ fun TransactionEditorDialog(
         base
     }
 
-    val displayedPaymentMethods = remember(selectedPaymentMethod) {
-        val base = DefaultPaymentMethods.toMutableList()
-        if (selectedPaymentMethod.isNotBlank() && base.none { it.equals(selectedPaymentMethod, ignoreCase = true) }) {
-            base.add(0, selectedPaymentMethod)
-        }
-        base
+    val displayedPaymentMethods = remember(creditCards, selectedPaymentMethod) {
+        buildPaymentMethodOptions(creditCards, selectedPaymentMethod)
     }
 
     val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
@@ -976,7 +1016,6 @@ fun TransactionEditorDialog(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                // Top App Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1036,7 +1075,6 @@ fun TransactionEditorDialog(
                     }
                 }
 
-                // Scrollable Form Content
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1082,13 +1120,14 @@ fun TransactionEditorDialog(
                                     if (!isIncome) {
                                         isIncome = true
                                         selectedCategory = "Salary"
+                                        if (!isEditing) selectedPaymentMethod = "Bank Transfer"
                                     }
                                 }
                             )
                         }
                     }
 
-                    // 2. Hero Large Typography Amount Input Card
+                    // 2. Large Typography Amount Input Card
                     FintechSurfaceCard(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(18.dp)
@@ -1151,7 +1190,6 @@ fun TransactionEditorDialog(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        // Fast Denomination Chips
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(listOf(5, 10, 20, 50, 100)) { addVal ->
                                 Surface(
@@ -1245,7 +1283,10 @@ fun TransactionEditorDialog(
                                             .clickable {
                                                 description = sample.merchant
                                                 selectedCategory = sample.category
-                                                selectedPaymentMethod = sample.resolvedPaymentMethod()
+                                                val sampleMethod = sample.resolvedPaymentMethod()
+                                                if (!sampleMethod.equals("Pick Card", ignoreCase = true)) {
+                                                    selectedPaymentMethod = sampleMethod
+                                                }
                                             }
                                     ) {
                                         Text(
@@ -1261,7 +1302,72 @@ fun TransactionEditorDialog(
                         }
                     }
 
-                    // 4. Category Selection
+                    // 4. Account / Payment Method Selection (Credit Cards & Savings (QR) first)
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = SpendIcons.CreditCard,
+                                    contentDescription = null,
+                                    tint = colors.brandPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = "Account / Payment Method",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Cards",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.brandPrimary,
+                                    modifier = Modifier.clickable { showManageCardsSheet = true }
+                                )
+                                Text(
+                                    text = "+ Other",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.brandSecondary,
+                                    modifier = Modifier.clickable { showCustomMethodPrompt = true }
+                                )
+                            }
+                        }
+
+                        if (initialNeedsCard && selectedPaymentMethod.isBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "⚠ Card could not be auto-detected from '${existingTransaction?.source.orEmpty()}' — please pick below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.warning
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            displayedPaymentMethods.forEach { method ->
+                                SelectablePill(
+                                    label = method,
+                                    selected = selectedPaymentMethod.equals(method, ignoreCase = true),
+                                    onClick = { selectedPaymentMethod = method }
+                                )
+                            }
+                        }
+                    }
+
+                    // 5. Category Selection
                     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1292,53 +1398,6 @@ fun TransactionEditorDialog(
                                     label = catName,
                                     selected = selectedCategory.equals(catName, ignoreCase = true),
                                     onClick = { selectedCategory = catName }
-                                )
-                            }
-                        }
-                    }
-
-                    // 5. Payment Method Selection
-                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = SpendIcons.CreditCard,
-                                    contentDescription = null,
-                                    tint = colors.brandPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Text(
-                                    text = "Payment Method",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.textPrimary
-                                )
-                            }
-                            Text(
-                                text = "+ Other",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.brandSecondary,
-                                modifier = Modifier.clickable { showCustomMethodPrompt = true }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            displayedPaymentMethods.forEach { method ->
-                                SelectablePill(
-                                    label = method,
-                                    selected = selectedPaymentMethod.equals(method, ignoreCase = true),
-                                    onClick = { selectedPaymentMethod = method }
                                 )
                             }
                         }
@@ -1483,22 +1542,28 @@ fun TransactionEditorDialog(
                                 val cleanMerchant = description.trim().ifBlank {
                                     if (isIncome) selectedCategory.ifBlank { "Income" } else "Manual Expense"
                                 }
-                                val cleanMethod = selectedPaymentMethod.trim().ifBlank { "Manual" }
+                                val rawChosenMethod = selectedPaymentMethod.trim()
 
                                 if (isEditing && existingTransaction != null) {
+                                    val methodToPersist = if (rawChosenMethod.equals("Pick Card", ignoreCase = true)) {
+                                        ""
+                                    } else {
+                                        rawChosenMethod
+                                    }
                                     val updated = db.updateTransaction(
                                         expenseId = existingTransaction.id,
                                         amount = parsedAmount,
                                         merchant = cleanMerchant,
                                         category = selectedCategory,
                                         isIncome = isIncome,
-                                        paymentMethod = cleanMethod,
+                                        paymentMethod = methodToPersist,
                                         timestamp = chosenTimestamp,
                                         notes = notes
                                     )
                                     if (updated != null) onSaved(updated)
                                     onDismiss()
                                 } else {
+                                    val cleanMethod = rawChosenMethod.ifBlank { "Manual" }
                                     val saved = db.insertIfNotDuplicate(
                                         Expense(
                                             amount = parsedAmount,
@@ -1617,7 +1682,7 @@ fun TransactionEditorDialog(
     if (showCustomMethodPrompt) {
         QuickTextPromptDialog(
             title = "Custom Payment Method",
-            label = "Method (e.g. GrabPay, Wise, RHB Card)",
+            label = "Method (e.g. GrabPay, Wise, Cash)",
             onConfirm = { raw ->
                 val clean = raw.trim()
                 if (clean.isNotBlank()) {
@@ -1626,6 +1691,15 @@ fun TransactionEditorDialog(
                 showCustomMethodPrompt = false
             },
             onDismiss = { showCustomMethodPrompt = false }
+        )
+    }
+
+    if (showManageCardsSheet) {
+        ManageCardsSheet(
+            db = db,
+            cards = creditCards,
+            onCardsChanged = { _ -> },
+            onDismiss = { showManageCardsSheet = false }
         )
     }
 }
