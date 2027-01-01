@@ -157,6 +157,66 @@ object SpendIcons {
         }
     }
 
+    val Shield: ImageVector = buildIcon("Shield") {
+        stroke {
+            moveTo(12f, 3.2f)
+            lineTo(19f, 6.2f)
+            lineTo(19f, 11.8f)
+            quadTo(19f, 17.5f, 12f, 20.8f)
+            quadTo(5f, 17.5f, 5f, 11.8f)
+            lineTo(5f, 6.2f)
+            close()
+            moveTo(9.2f, 12.2f)
+            lineTo(11.2f, 14.2f)
+            lineTo(15f, 10.2f)
+        }
+    }
+
+    val Bell: ImageVector = buildIcon("Bell") {
+        stroke {
+            moveTo(6f, 16.5f)
+            lineTo(18f, 16.5f)
+            lineTo(16.8f, 14.5f)
+            lineTo(16.8f, 10.2f)
+            quadTo(16.8f, 5.5f, 12f, 5.5f)
+            quadTo(7.2f, 5.5f, 7.2f, 10.2f)
+            lineTo(7.2f, 14.5f)
+            close()
+            moveTo(12f, 3.5f)
+            lineTo(12f, 5.5f)
+            moveTo(10f, 19.2f)
+            quadTo(12f, 21f, 14f, 19.2f)
+        }
+    }
+
+    val Copy: ImageVector = buildIcon("Copy") {
+        stroke {
+            roundedRectPath(8.5f, 8.5f, 19.5f, 20f, 2f)
+            moveTo(15.5f, 8.5f)
+            lineTo(15.5f, 6f)
+            quadTo(15.5f, 4f, 13.5f, 4f)
+            lineTo(6.5f, 4f)
+            quadTo(4.5f, 4f, 4.5f, 6f)
+            lineTo(4.5f, 14.5f)
+            quadTo(4.5f, 16.5f, 6.5f, 16.5f)
+            lineTo(8.5f, 16.5f)
+        }
+    }
+
+    val Sliders: ImageVector = buildIcon("Sliders") {
+        stroke {
+            moveTo(4f, 7f)
+            lineTo(20f, 7f)
+            circlePath(9f, 7f, 2f)
+            moveTo(4f, 12f)
+            lineTo(20f, 12f)
+            circlePath(15f, 12f, 2f)
+            moveTo(4f, 17f)
+            lineTo(20f, 17f)
+            circlePath(10.5f, 17f, 2f)
+        }
+    }
+
     val Search: ImageVector = buildIcon("Search") {
         stroke {
             circlePath(11f, 11f, 6.5f)
