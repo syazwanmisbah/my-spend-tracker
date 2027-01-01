@@ -3,7 +3,6 @@ package com.personal.spendtracker
 import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -56,6 +55,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
 
     LaunchedEffect(context) {
         BackupPreferences.init(context)
+        CsvExportPreferences.init(context)
     }
 
     val initialPickCardId = remember {
@@ -81,6 +81,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showCategoriesDialog by remember { mutableStateOf(false) }
     var showManageCardsSheet by remember { mutableStateOf(false) }
     var showBackupRestoreDialog by remember { mutableStateOf(false) }
+    var showCsvExportDialog by remember { mutableStateOf(false) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
@@ -239,7 +240,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         merged.toList()
     }
 
-    val quickActions = remember(listenerOn, expenses.size) {
+    val quickActions = remember(listenerOn) {
         listOf(
             QuickActionSpec(
                 label = "Listener",
@@ -265,18 +266,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             QuickActionSpec(
                 label = "CSV Export",
                 icon = SpendIcons.FileExport,
-                onClick = {
-                    if (expenses.isEmpty()) {
-                        showMessage("No transactions to export yet")
-                    } else {
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV")
-                            putExtra(Intent.EXTRA_TEXT, db.exportCsv())
-                        }
-                        context.startActivity(Intent.createChooser(share, "Export CSV"))
-                    }
-                }
+                onClick = { showCsvExportDialog = true }
             ),
             QuickActionSpec(
                 label = "Debug",
@@ -592,6 +582,16 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 creditCards = CardAccountsRegistry.getCards(context)
             },
             onDismiss = { showBackupRestoreDialog = false }
+        )
+    }
+
+    // Phase 8: Dedicated CSV Export Screen
+    if (showCsvExportDialog) {
+        CsvExportDialog(
+            allTransactions = expenses,
+            categories = categories,
+            initialMonth = month,
+            onDismiss = { showCsvExportDialog = false }
         )
     }
 
