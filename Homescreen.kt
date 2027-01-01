@@ -67,7 +67,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showAddTransaction by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
-    var showDebugDialog by remember { mutableStateOf(false) }
+    var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
     var fullEditExpense by remember { mutableStateOf<Expense?>(null) }
@@ -211,9 +211,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 label = "Listener",
                 icon = SpendIcons.Radar,
                 statusDotColor = if (listenerOn) BrandPalette.Success else BrandPalette.Danger,
-                onClick = {
-                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                }
+                onClick = { listenerDialogTab = ListenerTab.OVERVIEW }
             ),
             QuickActionSpec(
                 label = "Categories",
@@ -259,12 +257,11 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             QuickActionSpec(
                 label = "Debug",
                 icon = SpendIcons.Terminal,
-                onClick = { showDebugDialog = true }
+                onClick = { listenerDialogTab = ListenerTab.DEBUG }
             )
         )
     }
 
-    // Derived directly from DB categories so renames and unused deletions reflect immediately
     val filterChipNames = remember(categories) {
         val ordered = mutableListOf("All")
         for (cat in categories) {
@@ -347,9 +344,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                         monthOffset = if (monthOffset == null) 0 else null
                     },
                     onToggleHideAmounts = { ThemePreferences.toggleHideAmounts(context) },
-                    onOpenListenerSettings = {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    }
+                    onOpenListenerSettings = { listenerDialogTab = ListenerTab.OVERVIEW }
                 )
             }
 
@@ -526,6 +521,18 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
+    // Redesigned Auto-Listener & Diagnostics Screen
+    listenerDialogTab?.let { startTab ->
+        AutoListenerDialog(
+            db = db,
+            allTransactions = expenses,
+            resumeTick = resumeTick,
+            initialTab = startTab,
+            onEditTransaction = { target -> fullEditExpense = target },
+            onDismiss = { listenerDialogTab = null }
+        )
+    }
+
     if (showAddTransaction) {
         TransactionEditorDialog(
             db = db,
@@ -637,9 +644,5 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
             initialShowAllTime = (month == null),
             onDismiss = { showCategoriesDialog = false }
         )
-    }
-
-    if (showDebugDialog) {
-        DebugDialog(onDismiss = { showDebugDialog = false })
     }
 }
