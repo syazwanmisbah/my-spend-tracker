@@ -80,7 +80,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showFilterSheet by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
     var showManageCardsSheet by remember { mutableStateOf(false) }
-    var backupDialogMode by remember { mutableStateOf<BackupEntryMode?>(null) }
+    var showBackupRestoreDialog by remember { mutableStateOf(false) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
@@ -239,7 +239,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         merged.toList()
     }
 
-    val quickActions = remember(listenerOn, expenses.isEmpty()) {
+    val quickActions = remember(listenerOn, expenses.size) {
         listOf(
             QuickActionSpec(
                 label = "Listener",
@@ -258,6 +258,11 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                 onClick = { showInsights = true }
             ),
             QuickActionSpec(
+                label = "Backup & Restore",
+                icon = SpendIcons.CloudUpload,
+                onClick = { showBackupRestoreDialog = true }
+            ),
+            QuickActionSpec(
                 label = "CSV Export",
                 icon = SpendIcons.FileExport,
                 onClick = {
@@ -272,16 +277,6 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                         context.startActivity(Intent.createChooser(share, "Export CSV"))
                     }
                 }
-            ),
-            QuickActionSpec(
-                label = "Backup",
-                icon = SpendIcons.CloudUpload,
-                onClick = { backupDialogMode = BackupEntryMode.OVERVIEW }
-            ),
-            QuickActionSpec(
-                label = "Restore",
-                icon = SpendIcons.CloudDownload,
-                onClick = { backupDialogMode = BackupEntryMode.RESTORE }
             ),
             QuickActionSpec(
                 label = "Debug",
@@ -584,20 +579,19 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
-    // Phase 7: Redesigned Backup & Restore Management Screen
-    backupDialogMode?.let { mode ->
+    // Unified Backup & Restore Screen
+    if (showBackupRestoreDialog) {
         BackupRestoreDialog(
             db = db,
             allTransactions = expenses,
             categories = categories,
             creditCards = creditCards,
-            initialMode = mode,
             onDataRestored = { _, _ ->
                 expenses = db.getAll()
                 categories = db.getCategories()
                 creditCards = CardAccountsRegistry.getCards(context)
             },
-            onDismiss = { backupDialogMode = null }
+            onDismiss = { showBackupRestoreDialog = false }
         )
     }
 
