@@ -112,7 +112,6 @@ object QrPromptHelper {
 
         val notifId = 20000 + (expense.id % 50000).toInt()
 
-        // Ask the user to pick the card whenever a card notification does not uniquely match one card
         if (expense.needsCardSelection(cards)) {
             showCardSelectionNotification(context, nm, notifId, expense, cards)
             return
@@ -321,10 +320,6 @@ object QrPromptHelper {
         }
     }
 
-    /**
-     * Extracts amount and merchant cleanly even for numbered shop names ("99 Speedmart 15.80",
-     * "7-Eleven 12.50") and thousands commas ("1,250.00").
-     */
     fun parseQuickReply(reply: String, defaultMerchant: String): Pair<Double, String>? {
         val trimmed = reply.trim()
         if (trimmed.isBlank()) return null
@@ -406,8 +401,6 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
 
                 val (amount, merchant) = parsed
                 val initialCategory = TransactionParser.suggestCategory(merchant, provider)
-
-                // Auto-assign MAE / Samsung Wallet QR popups to "Savings (QR)"; keep ShopeePay QR excluded
                 val autoPaymentMethod = if (CardAccountsRegistry.isSavingsQrSource(provider)) {
                     CardAccountsRegistry.SAVINGS_QR_ACCOUNT
                 } else {
@@ -435,6 +428,8 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                 nm.notify(notifId, donePrompt)
 
                 if (saved != null) {
+                    AppNotificationCenter.recordDetectedTransaction(context, saved)
+                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, saved.category)
                     QrPromptHelper.showExpenseLoggedNotification(context, saved)
                 }
             }
@@ -444,7 +439,12 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                 val chosenCat = intent.getStringExtra("category_name").orEmpty().trim()
                 if (expenseId > 0 && chosenCat.isNotBlank()) {
                     db.updateCategory(expenseId, chosenCat)
-                    confirmCategoryUpdated(context, nm, notifId, db.getExpenseById(expenseId), chosenCat)
+                    val updated = db.getExpenseById(expenseId)
+                    if (updated != null) {
+                        AppNotificationCenter.recordDetectedTransaction(context, updated)
+                    }
+                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, chosenCat)
+                    confirmCategoryUpdated(context, nm, notifId, updated, chosenCat)
                 }
             }
 
@@ -457,7 +457,12 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     .orEmpty()
                 if (expenseId > 0 && chosenCat.isNotBlank()) {
                     db.updateCategory(expenseId, chosenCat)
-                    confirmCategoryUpdated(context, nm, notifId, db.getExpenseById(expenseId), chosenCat)
+                    val updated = db.getExpenseById(expenseId)
+                    if (updated != null) {
+                        AppNotificationCenter.recordDetectedTransaction(context, updated)
+                    }
+                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, chosenCat)
+                    confirmCategoryUpdated(context, nm, notifId, updated, chosenCat)
                 }
             }
 
@@ -466,7 +471,11 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                 val chosenCard = intent.getStringExtra("card_name").orEmpty().trim()
                 if (expenseId > 0 && chosenCard.isNotBlank()) {
                     db.assignPaymentMethod(expenseId, chosenCard)
-                    confirmCardAssigned(context, nm, notifId, db.getExpenseById(expenseId), chosenCard)
+                    val updated = db.getExpenseById(expenseId)
+                    if (updated != null) {
+                        AppNotificationCenter.recordDetectedTransaction(context, updated)
+                    }
+                    confirmCardAssigned(context, nm, notifId, updated, chosenCard)
                 }
             }
 
@@ -480,7 +489,11 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                 val resolvedCard = QrPromptHelper.resolveCardReplySelection(context, rawReply)
                 if (expenseId > 0 && resolvedCard != null) {
                     db.assignPaymentMethod(expenseId, resolvedCard)
-                    confirmCardAssigned(context, nm, notifId, db.getExpenseById(expenseId), resolvedCard)
+                    val updated = db.getExpenseById(expenseId)
+                    if (updated != null) {
+                        AppNotificationCenter.recordDetectedTransaction(context, updated)
+                    }
+                    confirmCardAssigned(context, nm, notifId, updated, resolvedCard)
                 }
             }
         }
