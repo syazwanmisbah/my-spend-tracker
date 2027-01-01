@@ -72,6 +72,7 @@ class ExpenseNotificationService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        CardAccountsRegistry.init(applicationContext)
         val active = try {
             activeNotifications ?: emptyArray()
         } catch (_: Exception) {
@@ -79,12 +80,11 @@ class ExpenseNotificationService : NotificationListenerService() {
         }
         val now = System.currentTimeMillis()
         for (sbn in active) {
-            // Still prompt for blind QR alerts posted within the last 15 minutes if listener reconnected
-            val recentBlindQr = (now - sbn.postTime) in 0..900_000L
+            val isRecent = (now - sbn.postTime) in 0..900_000L
             processNotification(
                 sbn = sbn,
                 allowLoggedPopup = false,
-                allowBlindQrPopup = recentBlindQr
+                allowInteractivePrompt = isRecent
             )
         }
     }
@@ -93,18 +93,20 @@ class ExpenseNotificationService : NotificationListenerService() {
         processNotification(
             sbn = sbn,
             allowLoggedPopup = true,
-            allowBlindQrPopup = true
+            allowInteractivePrompt = true
         )
     }
 
     private fun processNotification(
         sbn: StatusBarNotification?,
         allowLoggedPopup: Boolean,
-        allowBlindQrPopup: Boolean
+        allowInteractivePrompt: Boolean
     ) {
         if (sbn == null || sbn.packageName == packageName || sbn.isOngoing) return
         val notification = sbn.notification ?: return
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        CardAccountsRegistry.init(applicationContext)
 
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -130,7 +132,7 @@ class ExpenseNotificationService : NotificationListenerService() {
         // 1. Blind QR payment prompt (MAE or ShopeePay via Samsung Wallet)
         val blindProvider = TransactionParser.detectBlindQrProvider(sbn.packageName, title, primaryText)
         if (blindProvider != null) {
-            if (!allowBlindQrPopup) return
+            if (!allowInteractivePrompt) return
             val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
             if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
 
@@ -176,7 +178,7 @@ class ExpenseNotificationService : NotificationListenerService() {
             if (saved != null) {
                 lastAutoExpenseAt = System.currentTimeMillis()
                 QrPromptHelper.cancelActivePrompt(applicationContext)
-                if (allowLoggedPopup) {
+                if (allowLoggedPopup || (allowInteractivePrompt && saved.needsCardSelection())) {
                     QrPromptHelper.showExpenseLoggedNotification(applicationContext, saved)
                 }
             }
