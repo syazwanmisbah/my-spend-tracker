@@ -187,63 +187,12 @@ fun CategoriesDialog(
 @Composable
 fun DebugDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var logs by remember { mutableStateOf(NotificationDebugLog.getAll(context)) }
-    var logAll by remember {
-        mutableStateOf(NotificationDebugLog.isLogAllEnabled(context))
-    }
-    AlertDialog(
-        onDismissRequest = { onDismiss() },
-        title = { Text("Recent Wallet Alerts") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Log ALL apps (excl. SMS)", style = MaterialTheme.typography.bodySmall)
-                    Switch(
-                        checked = logAll,
-                        onCheckedChange = {
-                            logAll = it
-                            NotificationDebugLog.setLogAllEnabled(context, it)
-                        }
-                    )
-                }
-                if (logs.isEmpty()) {
-                    Text("No notifications captured yet.")
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(logs) { logText ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = logText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onDismiss() }) {
-                Text("Close")
-            }
-        },
-        dismissButton = {
-            if (logs.isNotEmpty()) {
-                TextButton(onClick = {
-                    NotificationDebugLog.clear(context)
-                    logs = emptyList()
-                }) {
-                    Text("Clear")
-                }
-            }
-        }
+    val db = remember(context) { ExpenseDb.getInstance(context) }
+    val allTransactions = remember(LiveSync.revision) { db.getAll() }
+    AutoListenerDialog(
+        db = db,
+        allTransactions = allTransactions,
+        initialTab = ListenerTab.DEBUG,
+        onDismiss = onDismiss
     )
 }
