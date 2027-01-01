@@ -56,6 +56,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     LaunchedEffect(context) {
         BackupPreferences.init(context)
         CsvExportPreferences.init(context)
+        AppNotificationCenter.init(context)
     }
 
     val initialPickCardId = remember {
@@ -82,6 +83,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
     var showManageCardsSheet by remember { mutableStateOf(false) }
     var showBackupRestoreDialog by remember { mutableStateOf(false) }
     var showCsvExportDialog by remember { mutableStateOf(false) }
+    var showNotificationsDialog by remember { mutableStateOf(false) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
     var showInsights by remember { mutableStateOf(false) }
 
@@ -135,9 +137,29 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
+    // Keep Notification Centre alerts (budget thresholds, backup reminders & system status) synchronized
+    LaunchedEffect(
+        expenses,
+        categories,
+        creditCards,
+        listenerOn,
+        notifPermOn,
+        BackupPreferences.lastBackupAt
+    ) {
+        AppNotificationCenter.syncWithAppState(
+            context = context,
+            allTransactions = expenses,
+            categories = categories,
+            creditCards = creditCards,
+            listenerOn = listenerOn,
+            notifPermOn = notifPermOn
+        )
+    }
+
     val currentMonth = remember(resumeTick) { YearMonth.now() }
     val month = monthOffset?.let { currentMonth.plusMonths(it.toLong()) }
     val amountsHidden = ThemePreferences.hideAmounts
+    val unreadNotifications = AppNotificationCenter.unreadCount
 
     // Monthly Card & QR Account Totals — computed for the selected month before list filters
     val summaryMonth = month ?: currentMonth
@@ -240,13 +262,19 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         merged.toList()
     }
 
-    val quickActions = remember(listenerOn) {
+    val quickActions = remember(listenerOn, unreadNotifications) {
         listOf(
             QuickActionSpec(
                 label = "Listener",
                 icon = SpendIcons.Radar,
                 statusDotColor = if (listenerOn) BrandPalette.Success else BrandPalette.Danger,
                 onClick = { listenerDialogTab = ListenerTab.OVERVIEW }
+            ),
+            QuickActionSpec(
+                label = "Notifications",
+                icon = SpendIcons.Bell,
+                statusDotColor = if (unreadNotifications > 0) BrandPalette.Danger else null,
+                onClick = { showNotificationsDialog = true }
             ),
             QuickActionSpec(
                 label = "Categories",
@@ -341,6 +369,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                     transactionCount = filteredExpenses.size,
                     listenerOn = listenerOn,
                     amountsHidden = amountsHidden,
+                    unreadNotificationCount = unreadNotifications,
                     onPreviousMonth = {
                         filterState = filterState.copy(
                             datePreset = DateRangePreset.SELECTED_PERIOD,
@@ -366,6 +395,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
                         monthOffset = if (monthOffset == null) 0 else null
                     },
                     onToggleHideAmounts = { ThemePreferences.toggleHideAmounts(context) },
+                    onOpenNotifications = { showNotificationsDialog = true },
                     onOpenListenerSettings = { listenerDialogTab = ListenerTab.OVERVIEW }
                 )
             }
@@ -569,6 +599,22 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         }
     }
 
+    // Phase 9: Notification Centre
+    if (showNotificationsDialog) {
+        NotificationCentreDialog(
+            onOpenTransaction = { expenseId ->
+                fullEditExpense = db.getExpenseById(expenseId)
+            },
+            onPickCardForTransaction = { expenseId ->
+                pickingCardExpense = db.getExpenseById(expenseId)
+            },
+            onOpenBudgets = { showInsights = true },
+            onOpenBackup = { showBackupRestoreDialog = true },
+            onOpenListener = { listenerDialogTab = ListenerTab.OVERVIEW },
+            onDismiss = { showNotificationsDialog = false }
+        )
+    }
+
     // Unified Backup & Restore Screen
     if (showBackupRestoreDialog) {
         BackupRestoreDialog(
@@ -585,7 +631,7 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
         )
     }
 
-    // Phase 8: Dedicated CSV Export Screen
+    // Dedicated CSV Export Screen
     if (showCsvExportDialog) {
         CsvExportDialog(
             allTransactions = expenses,
