@@ -465,7 +465,7 @@ fun AutoListenerScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Real-time bank & wallet capture",
+                            text = "${AppBrand.NAME} real-time bank & wallet capture",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -768,7 +768,7 @@ fun AutoListenerScreen(
                                 onCopyAllLogs = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     val joined = rawLogs.joinToString("\n\n---\n\n")
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Auto-Listener Debug Logs", joined))
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("${AppBrand.NAME} Debug Logs", joined))
                                     showToast("Copied ${rawLogs.size} debug entries to clipboard")
                                 },
                                 onClearLogs = { showClearLogsConfirm = true }
@@ -1121,7 +1121,7 @@ private fun ListenerStatusHeroCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Tip for Samsung / Android 13+: If the toggle appears greyed out, open Settings → Apps → My Spend Tracker → ⋮ → Allow restricted settings, then switch Notification Access on.",
+                        text = "Tip for Samsung / Android 13+: If the toggle appears greyed out, open Settings → Apps → ${AppBrand.NAME} → ⋮ → Allow restricted settings, then switch Notification Access on.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                         modifier = Modifier.padding(12.dp)
