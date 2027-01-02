@@ -49,6 +49,7 @@ object BackupPreferences {
     private const val KEY_LAST_BACKUP_TX = "last_backup_tx"
     private const val KEY_LAST_BACKUP_CATS = "last_backup_cats"
     private const val KEY_LAST_BACKUP_CARDS = "last_backup_cards"
+    private const val KEY_LAST_BACKUP_TRIPS = "last_backup_trips"
     private const val KEY_LAST_BACKUP_SHOPS = "last_backup_shops"
 
     private const val KEY_LAST_RESTORE_AT = "last_restore_at"
@@ -67,6 +68,8 @@ object BackupPreferences {
     var lastBackupCategoryCount by mutableStateOf(0)
         private set
     var lastBackupCardCount by mutableStateOf(0)
+        private set
+    var lastBackupTripCount by mutableStateOf(0)
         private set
     var lastBackupShopCount by mutableStateOf(0)
         private set
@@ -91,6 +94,7 @@ object BackupPreferences {
         lastBackupTxCount = prefs.getInt(KEY_LAST_BACKUP_TX, 0)
         lastBackupCategoryCount = prefs.getInt(KEY_LAST_BACKUP_CATS, 0)
         lastBackupCardCount = prefs.getInt(KEY_LAST_BACKUP_CARDS, 0)
+        lastBackupTripCount = prefs.getInt(KEY_LAST_BACKUP_TRIPS, 0)
         lastBackupShopCount = prefs.getInt(KEY_LAST_BACKUP_SHOPS, 0)
 
         lastRestoreAt = prefs.getLong(KEY_LAST_RESTORE_AT, 0L)
@@ -107,6 +111,7 @@ object BackupPreferences {
         txCount: Int,
         categoryCount: Int,
         cardCount: Int,
+        tripCount: Int,
         shopCount: Int
     ) {
         init(context)
@@ -118,6 +123,7 @@ object BackupPreferences {
         lastBackupTxCount = txCount
         lastBackupCategoryCount = categoryCount
         lastBackupCardCount = cardCount
+        lastBackupTripCount = tripCount
         lastBackupShopCount = shopCount
 
         context.applicationContext
@@ -129,6 +135,7 @@ object BackupPreferences {
             .putInt(KEY_LAST_BACKUP_TX, txCount)
             .putInt(KEY_LAST_BACKUP_CATS, categoryCount)
             .putInt(KEY_LAST_BACKUP_CARDS, cardCount)
+            .putInt(KEY_LAST_BACKUP_TRIPS, tripCount)
             .putInt(KEY_LAST_BACKUP_SHOPS, shopCount)
             .apply()
     }
@@ -166,6 +173,7 @@ private data class VaultSnapshotInfo(
     val expenseCount: Int,
     val categoryCount: Int,
     val cardCount: Int,
+    val tripCount: Int,
     val learnedShopCount: Int
 )
 
@@ -179,6 +187,7 @@ private data class InspectedBackupFile(
     val expenseCount: Int,
     val categoryCount: Int,
     val cardCount: Int,
+    val tripCount: Int,
     val learnedShopCount: Int,
     val earliestTimestamp: Long?,
     val latestTimestamp: Long?
@@ -267,12 +276,22 @@ private fun inspectBackupJsonFile(
         ?: throw IllegalArgumentException("Backup file is missing the transactions list.")
     val shopArray = root.optJSONArray("merchants") ?: JSONArray()
     val cardArray = root.optJSONArray("credit_cards") ?: JSONArray()
+    val tripArray = root.optJSONArray("trips") ?: JSONArray()
 
     for (i in 0 until catArray.length()) {
         val c = catArray.optJSONObject(i)
             ?: throw IllegalArgumentException("Invalid category entry at row ${i + 1}.")
         if (!c.has("name") || !c.has("pinned") || c.optString("name", "").trim().isBlank()) {
             throw IllegalArgumentException("Malformed category entry at row ${i + 1}.")
+        }
+    }
+
+    var validTripsCount = 0
+    for (i in 0 until tripArray.length()) {
+        val t = tripArray.optJSONObject(i)
+            ?: throw IllegalArgumentException("Invalid trip entry at row ${i + 1}.")
+        if (t.optString("name", "").trim().isNotBlank()) {
+            validTripsCount++
         }
     }
 
@@ -313,6 +332,7 @@ private fun inspectBackupJsonFile(
         expenseCount = expenseCount,
         categoryCount = catArray.length(),
         cardCount = parsedCardsCount,
+        tripCount = validTripsCount,
         learnedShopCount = shopArray.length(),
         earliestTimestamp = minTs,
         latestTimestamp = maxTs
@@ -397,9 +417,9 @@ fun BackupRestoreScreen(
     val currentSnapshot = remember(allTransactions, categories, creditCards, LiveSync.revision) {
         val json = db.exportBackup()
         val bytes = json.toByteArray(Charsets.UTF_8).size.toLong()
-        val shopCount = runCatching {
-            JSONObject(json).optJSONArray("merchants")?.length() ?: 0
-        }.getOrDefault(0)
+        val parsedRoot = runCatching { JSONObject(json) }.getOrNull()
+        val shopCount = parsedRoot?.optJSONArray("merchants")?.length() ?: 0
+        val tripCount = parsedRoot?.optJSONArray("trips")?.length() ?: 0
         val inc = allTransactions.count { it.isIncome }
         VaultSnapshotInfo(
             jsonPayload = json,
@@ -409,6 +429,7 @@ fun BackupRestoreScreen(
             expenseCount = allTransactions.size - inc,
             categoryCount = categories.size,
             cardCount = creditCards.size,
+            tripCount = tripCount,
             learnedShopCount = shopCount
         )
     }
@@ -442,6 +463,7 @@ fun BackupRestoreScreen(
                 txCount = snapshot.transactionCount,
                 categoryCount = snapshot.categoryCount,
                 cardCount = snapshot.cardCount,
+                tripCount = snapshot.tripCount,
                 shopCount = snapshot.learnedShopCount
             )
 
@@ -449,8 +471,8 @@ fun BackupRestoreScreen(
                 isError = false,
                 title = "Backup Saved Successfully",
                 detail = "$finalFileName (${formatByteSize(payloadBytes.size.toLong())}) • " +
-                    "${snapshot.transactionCount} transactions, ${snapshot.categoryCount} categories, " +
-                    "${snapshot.cardCount} ${if (snapshot.cardCount == 1) "card" else "cards"}."
+                    "${snapshot.transactionCount} transactions, ${snapshot.tripCount} ${if (snapshot.tripCount == 1) "trip" else "trips"}, " +
+                    "${snapshot.categoryCount} categories, ${snapshot.cardCount} ${if (snapshot.cardCount == 1) "card" else "cards"}."
             )
             showSnackbarMsg("Backup saved to $finalFileName")
         } catch (e: Exception) {
@@ -615,6 +637,7 @@ fun BackupRestoreScreen(
                     UnifiedBackupActionsCard(
                         snapshotSizeText = formatByteSize(currentSnapshot.sizeBytes),
                         txCount = currentSnapshot.transactionCount,
+                        tripCount = currentSnapshot.tripCount,
                         onCreateBackupClick = {
                             statusBanner = null
                             showCreateBackupConfirm = true
@@ -638,6 +661,7 @@ fun BackupRestoreScreen(
                         lastBackupFileName = BackupPreferences.lastBackupFileName,
                         lastBackupSizeBytes = BackupPreferences.lastBackupSizeBytes,
                         lastBackupTxCount = BackupPreferences.lastBackupTxCount,
+                        lastBackupTripCount = BackupPreferences.lastBackupTripCount,
                         lastBackupCatCount = BackupPreferences.lastBackupCategoryCount,
                         lastBackupCardCount = BackupPreferences.lastBackupCardCount,
                         lastBackupShopCount = BackupPreferences.lastBackupShopCount,
@@ -668,7 +692,7 @@ fun BackupRestoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Export a complete snapshot of your ${AppBrand.NAME} data to a location of your choice.",
+                        text = "Export a complete snapshot of your ${AppBrand.NAME} data (including Travel Mode trips & FX rates) to a location of your choice.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -689,6 +713,7 @@ fun BackupRestoreScreen(
                                 "Transactions",
                                 "${currentSnapshot.transactionCount} (${currentSnapshot.expenseCount} exp • ${currentSnapshot.incomeCount} inc)"
                             )
+                            MetadataRow("Travel Trips", "${currentSnapshot.tripCount}")
                             MetadataRow("Categories", "${currentSnapshot.categoryCount} (incl. pins, budgets & icons)")
                             MetadataRow("Credit Cards", "${currentSnapshot.cardCount}")
                             MetadataRow("Shop Rules", "${currentSnapshot.learnedShopCount} learned merchants")
@@ -761,6 +786,7 @@ fun BackupRestoreScreen(
                                 "Transactions",
                                 "${fileInfo.transactionCount} (${fileInfo.expenseCount} exp • ${fileInfo.incomeCount} inc)"
                             )
+                            MetadataRow("Travel Trips", "${fileInfo.tripCount}")
                             MetadataRow("Date Span", dateSpanText)
                             MetadataRow("Categories", "${fileInfo.categoryCount}")
                             MetadataRow("Credit Cards", "${fileInfo.cardCount}")
@@ -775,7 +801,7 @@ fun BackupRestoreScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Safe Merge: Existing transactions, category settings, and credit cards remain intact. Duplicate records are skipped automatically.",
+                            text = "Safe Merge: Existing transactions, trips, category settings, and credit cards remain intact. Duplicate records are skipped automatically.",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.brandPrimary,
                             modifier = Modifier.padding(10.dp)
@@ -993,6 +1019,7 @@ private fun BackupHeroCard(
 private fun UnifiedBackupActionsCard(
     snapshotSizeText: String,
     txCount: Int,
+    tripCount: Int,
     onCreateBackupClick: () -> Unit,
     onRestoreBackupClick: () -> Unit
 ) {
@@ -1034,7 +1061,7 @@ private fun UnifiedBackupActionsCard(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Save all $txCount records (~$snapshotSizeText) to a JSON file",
+                    text = "Save $txCount records & $tripCount ${if (tripCount == 1) "trip" else "trips"} (~$snapshotSizeText) to JSON",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
@@ -1102,7 +1129,7 @@ private fun UnifiedBackupActionsCard(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Inspect & merge a backup file without overwriting data",
+                    text = "Inspect & merge a backup file (new or legacy v1) safely",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
@@ -1178,9 +1205,9 @@ private fun CurrentSnapshotInfoCard(snapshot: VaultSnapshotInfo) {
             )
             SnapshotMetricPill(
                 modifier = Modifier.weight(1f),
-                label = "Categories",
-                value = snapshot.categoryCount.toString(),
-                icon = SpendIcons.Grid
+                label = "Travel Trips",
+                value = snapshot.tripCount.toString(),
+                icon = SpendIcons.Plane
             )
         }
 
@@ -1192,15 +1219,15 @@ private fun CurrentSnapshotInfoCard(snapshot: VaultSnapshotInfo) {
         ) {
             SnapshotMetricPill(
                 modifier = Modifier.weight(1f),
-                label = "Credit Cards",
-                value = snapshot.cardCount.toString(),
-                icon = SpendIcons.CreditCard
+                label = "Categories",
+                value = snapshot.categoryCount.toString(),
+                icon = SpendIcons.Grid
             )
             SnapshotMetricPill(
                 modifier = Modifier.weight(1f),
-                label = "Shop Rules",
-                value = snapshot.learnedShopCount.toString(),
-                icon = SpendIcons.Tag
+                label = "Credit Cards",
+                value = snapshot.cardCount.toString(),
+                icon = SpendIcons.CreditCard
             )
         }
     }
@@ -1259,6 +1286,7 @@ private fun LastBackupFileDetailsCard(
     lastBackupFileName: String,
     lastBackupSizeBytes: Long,
     lastBackupTxCount: Int,
+    lastBackupTripCount: Int,
     lastBackupCatCount: Int,
     lastBackupCardCount: Int,
     lastBackupShopCount: Int,
@@ -1315,7 +1343,7 @@ private fun LastBackupFileDetailsCard(
                     MetadataRow("Schema", "${AppBrand.NAME} • JSON v1 (UTF-8)")
                     MetadataRow(
                         "Saved Contents",
-                        "$lastBackupTxCount tx • $lastBackupCatCount categories • $lastBackupCardCount cards • $lastBackupShopCount shops"
+                        "$lastBackupTxCount tx • $lastBackupTripCount trips • $lastBackupCatCount categories • $lastBackupCardCount cards • $lastBackupShopCount shops"
                     )
                 }
             }
@@ -1360,11 +1388,11 @@ private fun BackupSafetyGuaranteesCard() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SafetyBulletRow(
                 title = "Complete Fidelity",
-                body = "Saves every transaction field (timestamps, payment methods, notes, and listener package tags), categories (pins, budgets, custom colours & icons), learned merchant rules, and credit cards."
+                body = "Saves every transaction field (timestamps, payment methods, notes, foreign amounts, currencies, and exchange rates), Travel Mode trips, categories, learned merchant rules, and credit cards."
             )
             SafetyBulletRow(
-                title = "Non-Destructive Merge",
-                body = "Restoring a file preserves existing records without overwriting them. Restoring the same file again skips matching duplicates cleanly."
+                title = "Backward-Compatible Merge",
+                body = "Restoring older backup files without trips works seamlessly alongside new Travel Mode backups without overwriting existing records."
             )
             SafetyBulletRow(
                 title = "Atomic Validation",
