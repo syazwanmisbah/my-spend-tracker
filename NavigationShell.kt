@@ -140,7 +140,7 @@ fun FintechBottomNavBar(
                             if (tab == AppTab.NOTIFICATIONS && unreadNotifications > 0) {
                                 Surface(
                                     shape = RoundedCornerShape(SpendRadius.pill),
-                                    color = colors.danger,
+                                    color = colors.dangerSolid,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .offset(x = (-2).dp, y = (-2).dp)
@@ -153,7 +153,7 @@ fun FintechBottomNavBar(
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White,
+                                        color = colors.onDangerSolid,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
@@ -207,7 +207,6 @@ fun AppNavigationShell(
     var categories by remember { mutableStateOf(db.getCategories()) }
     var creditCards by remember { mutableStateOf(CardAccountsRegistry.getCards(context)) }
 
-    // Preserved Home Dashboard filter & period states across tab switches
     var selectedFilter by remember { mutableStateOf("All") }
     var filterState by remember { mutableStateOf(TransactionFilterState()) }
     var monthOffset by remember { mutableStateOf<Int?>(0) }
@@ -215,7 +214,6 @@ fun AppNavigationShell(
     var listenerOn by remember { mutableStateOf(isNotificationListenerActive(context)) }
     var notifPermOn by remember { mutableStateOf(isPostNotificationGranted(context)) }
 
-    // Global modal & sheet states accessible from any tab
     var showAddTransaction by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
@@ -229,7 +227,6 @@ fun AppNavigationShell(
     var pickingCardExpense by remember { mutableStateOf<Expense?>(null) }
     var quickCategorizeExpense by remember { mutableStateOf<Expense?>(null) }
 
-    // Return to Home tab on system Back when browsing Reports, Notifications, or Settings
     BackHandler(enabled = selectedTab != AppTab.HOME) {
         selectedTab = AppTab.HOME
     }
@@ -253,7 +250,6 @@ fun AppNavigationShell(
         }
     }
 
-    // Handle system notification deep links ("Logged RM..." or "Which card did you use?")
     LaunchedEffect(initialPickCategoryExpenseId, initialPickCardExpenseId) {
         var consumed = false
         if (initialPickCardExpenseId > 0L) {
@@ -280,7 +276,6 @@ fun AppNavigationShell(
         notifPermOn = isPostNotificationGranted(context)
     }
 
-    // Keep Notification Centre alerts synchronized across all tabs
     LaunchedEffect(
         expenses,
         categories,
@@ -351,7 +346,17 @@ fun AppNavigationShell(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White,
+                    actionColor = if (colors.isDark) colors.brandPrimary else BrandPalette.Lavender
+                )
+            }
+        },
         bottomBar = {
             FintechBottomNavBar(
                 selectedTab = selectedTab,
@@ -370,7 +375,7 @@ fun AppNavigationShell(
                 onClick = { showAddTransaction = true },
                 shape = RoundedCornerShape(18.dp),
                 containerColor = colors.brandPrimary,
-                contentColor = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                contentColor = colors.onBrandPrimary
             ) {
                 Icon(
                     imageVector = SpendIcons.Plus,
@@ -484,7 +489,6 @@ fun AppNavigationShell(
         }
     }
 
-    // Shared Modal Workflows Accessible Across Tabs
     if (showAddTransaction) {
         val defaultCat = if (selectedTab == AppTab.HOME) selectedFilter else "Food"
         val defaultMethod = if (selectedTab == AppTab.HOME) {
