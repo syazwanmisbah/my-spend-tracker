@@ -53,6 +53,13 @@ enum class CsvTypeSelection(val label: String) {
     INCOME("Income Only")
 }
 
+enum class CsvTripScope(val label: String) {
+    ALL("All Records"),
+    EVERYDAY_ONLY("Everyday Only"),
+    TRIPS_ONLY("Travel Trips Only"),
+    SPECIFIC_TRIP("Specific Trip")
+}
+
 private enum class CsvExportDestination {
     SAVE_FILE,
     SHARE_SHEET
@@ -120,20 +127,26 @@ object CsvExportPreferences {
 }
 
 /**
- * Generates CSV content matching `ExpenseDb.exportCsv()` (`Date,Merchant,Category,Amount_MYR,Source`)
- * by default, with an optional extended-columns mode.
+ * Generates CSV content matching `ExpenseDb.exportCsv()`
+ * (`Date,Merchant,Category,Amount_MYR,Source,Trip,Trip_Type,Foreign_Amount,Foreign_Currency,Exchange_Rate`),
+ * with an optional extended-columns mode (`+Payment_Method,Type,Notes`).
  */
 fun buildCompatibleCsvContent(
     records: List<Expense>,
+    tripsById: Map<Long, Trip> = emptyMap(),
     includeExtendedColumns: Boolean = false,
     maskAmountsForPreview: Boolean = false
 ): String {
     val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
     val sb = StringBuilder()
     if (includeExtendedColumns) {
-        sb.append("Date,Merchant,Category,Amount_MYR,Source,Payment_Method,Type,Notes\n")
+        sb.append(
+            "Date,Merchant,Category,Amount_MYR,Source,Trip,Trip_Type,Foreign_Amount,Foreign_Currency,Exchange_Rate,Payment_Method,Type,Notes\n"
+        )
     } else {
-        sb.append("Date,Merchant,Category,Amount_MYR,Source\n")
+        sb.append(
+            "Date,Merchant,Category,Amount_MYR,Source,Trip,Trip_Type,Foreign_Amount,Foreign_Currency,Exchange_Rate\n"
+        )
     }
 
     for (e in records) {
@@ -147,17 +160,28 @@ fun buildCompatibleCsvContent(
             String.format(Locale.US, "%.2f", signedAmt)
         }
 
+        val linkedTrip = e.tripId?.let { tripsById[it] }
+        val safeTripName = "\"${(linkedTrip?.name ?: "Everyday").replace("\"", "\"\"")}\""
+        val safeTripType = "\"${(linkedTrip?.type?.label ?: "Everyday").replace("\"", "\"\"")}\""
+        val fxAmt = when {
+            e.foreignAmount <= 0.0 -> ""
+            maskAmountsForPreview -> "••••"
+            else -> String.format(Locale.US, "%.2f", e.foreignAmount)
+        }
+        val safeFxCcy = "\"${e.foreignCurrency.replace("\"", "\"\"")}\""
+        val fxRate = if (e.exchangeRate > 0.0) String.format(Locale.US, "%.6f", e.exchangeRate) else ""
+
         if (includeExtendedColumns) {
             val safeMethod = "\"${e.resolvedPaymentMethod().replace("\"", "\"\"")}\""
             val typeText = if (e.isIncome) "\"INCOME\"" else "\"EXPENSE\""
             val cleanNotes = e.notes.replace("\r", " ").replace("\n", " ").replace("\"", "\"\"")
             val safeNotes = "\"$cleanNotes\""
             sb.append(
-                "${sdf.format(Date(e.timestamp))},$safeMerchant,$safeCat,$formattedAmt,$safeSource,$safeMethod,$typeText,$safeNotes\n"
+                "${sdf.format(Date(e.timestamp))},$safeMerchant,$safeCat,$formattedAmt,$safeSource,$safeTripName,$safeTripType,$fxAmt,$safeFxCcy,$fxRate,$safeMethod,$typeText,$safeNotes\n"
             )
         } else {
             sb.append(
-                "${sdf.format(Date(e.timestamp))},$safeMerchant,$safeCat,$formattedAmt,$safeSource\n"
+                "${sdf.format(Date(e.timestamp))},$safeMerchant,$safeCat,$formattedAmt,$safeSource,$safeTripName,$safeTripType,$fxAmt,$safeFxCcy,$fxRate\n"
             )
         }
     }
@@ -224,7 +248,7 @@ fun CsvExportDialog(
 }
 
 /**
- * Dedicated Fintech CSV Export Screen (Date Range, Categories, Income/Expense/Both & Confirmation).
+ * Dedicated Fintech CSV Export Screen (Date Range, Travel/Everyday Scope, Categories, Type & Confirmation).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -246,6 +270,13 @@ fun CsvExportScreen(
 
     LaunchedEffect(context) {
         CsvExportPreferences.init(context)
+    }
+
+    val allTrips = remember(LiveSync.revision) {
+        runCatching { ExpenseDb.getInstance(context).getTrips() }.getOrDefault(emptyList())
+    }
+    val tripsById = remember(allTrips) {
+        allTrips.associateBy { it.id }
     }
 
     val allCategoryNames = remember(categories, allTransactions) {
@@ -299,6 +330,11 @@ fun CsvExportScreen(
         )
     }
 
+    var tripScope by remember { mutableStateOf(CsvTripScope.ALL) }
+    var selectedSpecificTripId by remember(allTrips) {
+        mutableStateOf(allTrips.firstOrNull { it.isActive }?.id ?: allTrips.firstOrNull()?.id ?: -1L)
+    }
+
     var typeSelection by remember { mutableStateOf(CsvTypeSelection.BOTH) }
     var selectedCategoryKeys by remember(allCategoryNames) {
         mutableStateOf(allCategoryNames.map { it.lowercase(Locale.US) }.toSet())
@@ -334,11 +370,22 @@ fun CsvExportScreen(
         }
     }
 
+    val tripScopeDescription = remember(tripScope, selectedSpecificTripId, tripsById) {
+        when (tripScope) {
+            CsvTripScope.ALL -> "Everyday + All Trips"
+            CsvTripScope.EVERYDAY_ONLY -> "Everyday Spending Only"
+            CsvTripScope.TRIPS_ONLY -> "All Travel Trips Only"
+            CsvTripScope.SPECIFIC_TRIP -> tripsById[selectedSpecificTripId]?.name ?: "Selected Trip"
+        }
+    }
+
     val matchingTransactions = remember(
         allTransactions,
         datePreset,
         customStartDate,
         customEndDate,
+        tripScope,
+        selectedSpecificTripId,
         typeSelection,
         selectedCategoryKeys
     ) {
@@ -382,6 +429,14 @@ fun CsvExportScreen(
                     val inDate = bounds == null || tx.timestamp in bounds.first..bounds.second
                     if (!inDate) return@filter false
 
+                    val inTripScope = when (tripScope) {
+                        CsvTripScope.ALL -> true
+                        CsvTripScope.EVERYDAY_ONLY -> !tx.isTripRecord
+                        CsvTripScope.TRIPS_ONLY -> tx.isTripRecord
+                        CsvTripScope.SPECIFIC_TRIP -> tx.tripId == selectedSpecificTripId
+                    }
+                    if (!inTripScope) return@filter false
+
                     val inType = when (typeSelection) {
                         CsvTypeSelection.BOTH -> true
                         CsvTypeSelection.EXPENSES -> !tx.isIncome
@@ -405,17 +460,19 @@ fun CsvExportScreen(
         matchingTransactions.filter { it.isIncome }.sumOf { it.amount }
     }
 
-    val estimatedByteSize = remember(matchingTransactions, includeExtendedColumns) {
+    val estimatedByteSize = remember(matchingTransactions, tripsById, includeExtendedColumns) {
         buildCompatibleCsvContent(
             records = matchingTransactions,
+            tripsById = tripsById,
             includeExtendedColumns = includeExtendedColumns,
             maskAmountsForPreview = false
         ).toByteArray(Charsets.UTF_8).size.toLong()
     }
 
-    val previewLines = remember(matchingTransactions, includeExtendedColumns, amountsHidden) {
+    val previewLines = remember(matchingTransactions, tripsById, includeExtendedColumns, amountsHidden) {
         buildCompatibleCsvContent(
             records = matchingTransactions.take(3),
+            tripsById = tripsById,
             includeExtendedColumns = includeExtendedColumns,
             maskAmountsForPreview = amountsHidden
         ).trimEnd()
@@ -529,7 +586,7 @@ fun CsvExportScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "${AppBrand.NAME} spreadsheet-ready export",
+                            text = "${AppBrand.NAME} spreadsheet-ready export (incl. Trips & FX)",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -640,10 +697,69 @@ fun CsvExportScreen(
                     }
                 }
 
+                item(key = "csv_trip_scope_card") {
+                    FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "2. Everyday & Travel Scope",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Export everyday spending, Travel Mode trips, or a single trip",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val scopeOptions = remember(allTrips) {
+                                if (allTrips.isEmpty()) {
+                                    listOf(CsvTripScope.ALL, CsvTripScope.EVERYDAY_ONLY)
+                                } else {
+                                    CsvTripScope.values().toList()
+                                }
+                            }
+                            scopeOptions.forEach { opt ->
+                                CsvFilterPill(
+                                    label = opt.label,
+                                    selected = tripScope == opt,
+                                    onClick = {
+                                        tripScope = opt
+                                        if (opt == CsvTripScope.SPECIFIC_TRIP || opt == CsvTripScope.TRIPS_ONLY) {
+                                            datePreset = CsvDatePreset.ALL_TIME
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        if (tripScope == CsvTripScope.SPECIFIC_TRIP && allTrips.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                allTrips.forEach { trip ->
+                                    CsvFilterPill(
+                                        label = if (trip.isOverseas) "${trip.name} (${trip.currency})" else trip.name,
+                                        selected = selectedSpecificTripId == trip.id,
+                                        onClick = { selectedSpecificTripId = trip.id }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "csv_type_selection_card") {
                     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "2. Transaction Type",
+                            text = "3. Transaction Type",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
@@ -704,7 +820,7 @@ fun CsvExportScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "3. Select Categories",
+                                    text = "4. Select Categories",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = colors.textPrimary
@@ -773,9 +889,9 @@ fun CsvExportScreen(
                         )
                         Text(
                             text = if (!includeExtendedColumns) {
-                                "Standard 5-column layout (Date, Merchant, Category, Amount_MYR, Source)"
+                                "10-column layout (Date, Merchant, Category, Amount_MYR, Source, Trip, Trip_Type, Foreign_Amount, Foreign_Currency, Exchange_Rate)"
                             } else {
-                                "Extended 8-column layout (+ Payment_Method, Type, Notes)"
+                                "13-column layout (+ Payment_Method, Type, Notes)"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
@@ -802,7 +918,7 @@ fun CsvExportScreen(
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = "Keep off to preserve standard 5-column CSV compatibility",
+                                        text = "Appends account/card, income/expense type & notes",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary
                                     )
@@ -844,6 +960,7 @@ fun CsvExportScreen(
                                     if (allTransactions.isNotEmpty()) {
                                         TextButton(onClick = {
                                             datePreset = CsvDatePreset.ALL_TIME
+                                            tripScope = CsvTripScope.ALL
                                             typeSelection = CsvTypeSelection.BOTH
                                             selectedCategoryKeys = allCategoryNames.map { it.lowercase(Locale.US) }.toSet()
                                         }) {
@@ -1008,6 +1125,7 @@ fun CsvExportScreen(
                                 CsvMetaRow("Suggested File", defaultFileName, monospace = true)
                             }
                             CsvMetaRow("Date Range", activeRangeDescription)
+                            CsvMetaRow("Ledger Scope", tripScopeDescription)
                             CsvMetaRow("Type Filter", typeSelection.label)
                             CsvMetaRow("Categories", categorySummary)
                             CsvMetaRow(
@@ -1016,7 +1134,7 @@ fun CsvExportScreen(
                             )
                             CsvMetaRow(
                                 "Columns",
-                                if (includeExtendedColumns) "Extended (8 cols)" else "Standard (5 cols)"
+                                if (includeExtendedColumns) "Extended (13 cols)" else "Standard + Trips/FX (10 cols)"
                             )
                             CsvMetaRow("File Size", formatByteSize(estimatedByteSize))
                         }
@@ -1034,6 +1152,7 @@ fun CsvExportScreen(
                         pendingConfirmDestination = null
                         val csvText = buildCompatibleCsvContent(
                             records = matchingTransactions,
+                            tripsById = tripsById,
                             includeExtendedColumns = includeExtendedColumns,
                             maskAmountsForPreview = false
                         )
