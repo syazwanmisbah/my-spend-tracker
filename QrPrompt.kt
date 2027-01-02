@@ -77,10 +77,11 @@ object QrPromptHelper {
             pendingIntent
         ).addRemoteInput(remoteInput).build()
 
-        val bodyText = if (retryHint) {
-            "Couldn't find a number — type e.g. 12.50 or 12.50 Mamak"
-        } else {
-            "Amount hidden by wallet. Enter RM below, then pick a category."
+        val activeTrip = runCatching { ExpenseDb.getInstance(context).getActiveTrip() }.getOrNull()
+        val bodyText = when {
+            retryHint -> "Couldn't find a number — type e.g. 12.50 or 12.50 Mamak"
+            activeTrip != null -> "Travel Mode (${activeTrip.name}): Enter RM below, then pick a category."
+            else -> "Amount hidden by wallet. Enter RM below, then pick a category."
         }
 
         val notification = NotificationCompat.Builder(context, QR_CHANNEL_ID)
@@ -143,13 +144,18 @@ object QrPromptHelper {
 
         val amtFormatted = String.format(Locale.US, "RM %.2f", expense.amount)
         val accountLabel = expense.resolvedTrackedAccount(cards) ?: expense.resolvedPaymentMethod()
+        val linkedTrip = expense.tripId?.let { db.getTripById(it) }
+        val subtitleText = if (linkedTrip != null) {
+            "Trip: ${linkedTrip.name} • ${expense.category} ($accountLabel)"
+        } else {
+            db.budgetWarning(expense.category)
+                ?: "Category: ${expense.category} ($accountLabel) • Tap to change"
+        }
+
         val builder = NotificationCompat.Builder(context, LOGGED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle("Logged $amtFormatted • ${expense.merchant}")
-            .setContentText(
-                db.budgetWarning(expense.category)
-                    ?: "Category: ${expense.category} ($accountLabel) • Tap to change"
-            )
+            .setContentText(subtitleText)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(contentPending)
             .setAutoCancel(true)
@@ -407,6 +413,7 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     ""
                 }
 
+                // Active trip (if any) is automatically attached by db.insertIfNotDuplicate(...)
                 val saved = db.insertIfNotDuplicate(
                     Expense(
                         amount = amount,
@@ -429,7 +436,9 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
 
                 if (saved != null) {
                     AppNotificationCenter.recordDetectedTransaction(context, saved)
-                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, saved.category)
+                    if (!saved.isTripRecord) {
+                        AppNotificationCenter.checkAndRecordBudgetAlert(context, db, saved.category)
+                    }
                     QrPromptHelper.showExpenseLoggedNotification(context, saved)
                 }
             }
@@ -442,8 +451,10 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     val updated = db.getExpenseById(expenseId)
                     if (updated != null) {
                         AppNotificationCenter.recordDetectedTransaction(context, updated)
+                        if (!updated.isTripRecord) {
+                            AppNotificationCenter.checkAndRecordBudgetAlert(context, db, chosenCat)
+                        }
                     }
-                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, chosenCat)
                     confirmCategoryUpdated(context, nm, notifId, updated, chosenCat)
                 }
             }
@@ -460,8 +471,10 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
                     val updated = db.getExpenseById(expenseId)
                     if (updated != null) {
                         AppNotificationCenter.recordDetectedTransaction(context, updated)
+                        if (!updated.isTripRecord) {
+                            AppNotificationCenter.checkAndRecordBudgetAlert(context, db, chosenCat)
+                        }
                     }
-                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, chosenCat)
                     confirmCategoryUpdated(context, nm, notifId, updated, chosenCat)
                 }
             }
@@ -506,15 +519,21 @@ class QrQuickReplyReceiver : BroadcastReceiver() {
         expense: Expense?,
         category: String
     ) {
+        val db = ExpenseDb.getInstance(context)
         val title = if (expense != null) {
             String.format(Locale.US, "Saved RM %.2f • %s", expense.amount, expense.merchant)
         } else {
             "Category Updated"
         }
+        val linkedTrip = expense?.tripId?.let { db.getTripById(it) }
+        val subtitle = when {
+            linkedTrip != null -> "Trip: ${linkedTrip.name} • Category: $category"
+            else -> db.budgetWarning(category) ?: "Category: $category"
+        }
         val confirm = NotificationCompat.Builder(context, QrPromptHelper.LOGGED_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle(title)
-            .setContentText(ExpenseDb.getInstance(context).budgetWarning(category) ?: "Category: $category")
+            .setContentText(subtitle)
             .setTimeoutAfter(2200L)
             .setAutoCancel(true)
             .build()
