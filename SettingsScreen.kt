@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -122,6 +123,7 @@ fun SettingsDialog(
     onCardsChanged: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -129,9 +131,13 @@ fun SettingsDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.background
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             SettingsScreen(
                 db = db,
@@ -237,7 +243,16 @@ fun SettingsScreen(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White
+                )
+            }
+        }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -245,7 +260,6 @@ fun SettingsScreen(
                 .padding(padding)
                 .statusBarsPadding()
         ) {
-            // Top App Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -300,11 +314,10 @@ fun SettingsScreen(
                     start = spacing.screenHorizontal,
                     end = spacing.screenHorizontal,
                     top = 4.dp,
-                    bottom = 36.dp
+                    bottom = if (onClose != null) 36.dp else 88.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 0. Purple Fintech Overview Hero Card
                 item(key = "settings_hero") {
                     SettingsHeroOverviewCard(
                         listenerOn = listenerOn,
@@ -315,7 +328,6 @@ fun SettingsScreen(
                     )
                 }
 
-                // 1. APPEARANCE (Light Mode, Dark Mode, System)
                 item(key = "section_appearance") {
                     SettingsSectionContainer(title = "Appearance") {
                         Text(
@@ -339,7 +351,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. GENERAL SETTINGS (Currency MYR/RM, Privacy, Cards, Categories)
                 item(key = "section_general") {
                     SettingsSectionContainer(title = "General Settings") {
                         SettingsActionRow(
@@ -392,7 +403,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 3. AUTO-LISTENER SETTINGS
                 item(key = "section_auto_listener") {
                     SettingsSectionContainer(title = "Auto-Listener Settings") {
                         SettingsActionRow(
@@ -453,7 +463,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 4. NOTIFICATION SETTINGS
                 item(key = "section_notifications") {
                     SettingsSectionContainer(title = "Notification Settings") {
                         SettingsActionRow(
@@ -570,7 +579,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 5. DATA MANAGEMENT (Backup & Restore, CSV Export, Diagnostics Cleanup)
                 item(key = "section_data_management") {
                     val lastBackupText = remember(
                         BackupPreferences.lastBackupAt,
@@ -641,7 +649,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // 6. ABOUT APPLICATION & VERSION INFORMATION
                 item(key = "section_about_app") {
                     AboutApplicationSectionCard(
                         versionName = versionName,
@@ -652,7 +659,6 @@ fun SettingsScreen(
         }
     }
 
-    // Currency Picker Modal (Default MYR / RM + Custom Symbol)
     if (showCurrencyDialog) {
         CurrencySelectionDialog(
             currentSymbol = currentCurrency,
@@ -665,10 +671,12 @@ fun SettingsScreen(
         )
     }
 
-    // Backup Reminder Interval Modal
     if (showReminderIntervalDialog) {
         AlertDialog(
             onDismissRequest = { showReminderIntervalDialog = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("Backup Reminder Interval") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -682,7 +690,10 @@ fun SettingsScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (selected) colors.accentLavender else colors.surfaceSubtle,
-                            border = if (selected) BorderStroke(1.dp, colors.brandPrimary) else null,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) colors.brandPrimary else colors.cardBorder
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -725,10 +736,12 @@ fun SettingsScreen(
         )
     }
 
-    // Clear Debug Logs Confirmation Dialog
     if (showClearLogsDialog) {
         AlertDialog(
             onDismissRequest = { showClearLogsDialog = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("Clear Diagnostic Logs?") },
             text = {
                 Text(
@@ -737,7 +750,10 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.dangerSolid,
+                        contentColor = colors.onDangerSolid
+                    ),
                     onClick = {
                         NotificationDebugLog.clear(context)
                         debugLogCount = 0
@@ -745,7 +761,7 @@ fun SettingsScreen(
                         showToast("Diagnostic debug logs cleared")
                     }
                 ) {
-                    Text("Clear Logs", color = Color.White)
+                    Text("Clear Logs", color = colors.onDangerSolid)
                 }
             },
             dismissButton = {
@@ -756,7 +772,6 @@ fun SettingsScreen(
         )
     }
 
-    // Local Credit Cards Manager Sheet
     if (showLocalManageCards) {
         ManageCardsSheet(
             db = db,
@@ -926,8 +941,13 @@ private fun AppearanceModeSelectorRow(
             val selected = selectedMode == mode
             val previewBg = when (mode) {
                 AppThemeMode.LIGHT -> Color(0xFFF7F5FC)
-                AppThemeMode.DARK -> Color(0xFF151024)
-                AppThemeMode.SYSTEM -> colors.surfaceSubtle
+                AppThemeMode.DARK -> Color(0xFF140F24)
+                AppThemeMode.SYSTEM -> colors.surfaceCard
+            }
+            val previewBorder = when (mode) {
+                AppThemeMode.LIGHT -> Color(0xFFE0D7F5)
+                AppThemeMode.DARK -> Color(0xFF382C5A)
+                AppThemeMode.SYSTEM -> colors.cardBorder
             }
             val previewIconTint = when (mode) {
                 AppThemeMode.LIGHT -> BrandPalette.DeepPurple
@@ -956,7 +976,8 @@ private fun AppearanceModeSelectorRow(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(previewBg),
+                            .background(previewBg)
+                            .border(1.dp, previewBorder, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -994,6 +1015,7 @@ private fun SettingsActionRow(
 ) {
     val colors = SpendTheme.colors
     val resolvedBadgeColor = trailingBadgeColor ?: colors.brandPrimary
+    val badgeBgAlpha = if (colors.isDark) 0.22f else 0.14f
 
     Row(
         modifier = Modifier
@@ -1041,7 +1063,7 @@ private fun SettingsActionRow(
         if (trailingBadge != null) {
             Surface(
                 shape = RoundedCornerShape(SpendRadius.pill),
-                color = resolvedBadgeColor.copy(alpha = 0.14f)
+                color = resolvedBadgeColor.copy(alpha = badgeBgAlpha)
             ) {
                 Text(
                     text = trailingBadge,
@@ -1119,7 +1141,14 @@ private fun SettingsToggleRow(
 
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onBrandPrimary,
+                checkedTrackColor = colors.brandPrimary,
+                uncheckedThumbColor = colors.textSecondary,
+                uncheckedTrackColor = colors.surfaceSubtle,
+                uncheckedBorderColor = colors.cardBorder
+            )
         )
     }
 }
@@ -1185,6 +1214,7 @@ private fun AboutApplicationSectionCard(
         Surface(
             shape = RoundedCornerShape(SpendRadius.md),
             color = colors.surfaceSubtle,
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -1245,6 +1275,9 @@ private fun CurrencySelectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
         title = { Text("Currency Settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1263,7 +1296,10 @@ private fun CurrencySelectionDialog(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (selected) colors.accentLavender else colors.surfaceSubtle,
-                            border = if (selected) BorderStroke(1.dp, colors.brandPrimary) else null,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) colors.brandPrimary else colors.cardBorder
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -1314,6 +1350,10 @@ private fun CurrencySelectionDialog(
                     )
                     Button(
                         enabled = customInput.trim().isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brandPrimary,
+                            contentColor = colors.onBrandPrimary
+                        ),
                         onClick = { onSelectCurrency(customInput.trim()) }
                     ) {
                         Text("Apply")
