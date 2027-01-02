@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
@@ -107,26 +108,34 @@ fun DashboardHeroHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
+            Row(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                Text(
-                    text = "My Spend Tracker",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                KiraKiraLogoBadge(
+                    size = 44.dp,
+                    cornerRadius = 13.dp
                 )
 
-                FintechStatusPill(
-                    label = if (listenerOn) "Auto-Listener Active" else "Listener Off",
-                    active = listenerOn,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(SpendRadius.pill))
-                        .clickable { onOpenListenerSettings() }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = AppBrand.NAME,
+                        style = MaterialTheme.typography.titleLarge.copy(letterSpacing = 1.2.sp),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    FintechStatusPill(
+                        label = if (listenerOn) "Auto-Listener Active" else "Listener Off",
+                        active = listenerOn,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(SpendRadius.pill))
+                            .clickable { onOpenListenerSettings() }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
