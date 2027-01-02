@@ -71,7 +71,7 @@ data class AppNotificationItem(
     val body: String,
     val timestamp: Long,
     val isRead: Boolean,
-    val severity: Int = 0, // 0 = normal/info, 1 = warning, 2 = danger/critical
+    val severity: Int = 0,
     val relatedExpenseId: Long = -1L,
     val relatedCategory: String = "",
     val targetAction: NotificationTargetAction = NotificationTargetAction.OPEN_LISTENER
@@ -79,7 +79,6 @@ data class AppNotificationItem(
 
 /**
  * Thread-safe persistent Notification Centre manager backed by SharedPreferences.
- * Records background transaction detections & budget alerts and synthesizes live reminders.
  */
 object AppNotificationCenter {
     private const val PREFS_NAME = "spend_notification_centre_prefs"
@@ -213,9 +212,6 @@ object AppNotificationCenter {
         return true
     }
 
-    /**
-     * Called directly by ExpenseNotificationService and QrQuickReplyReceiver when a live payment is captured.
-     */
     fun recordDetectedTransaction(context: Context, expense: Expense) {
         init(context)
         if (!transactionAlertsEnabled || expense.id <= 0L) return
@@ -235,22 +231,14 @@ object AppNotificationCenter {
             id = "notif_${UUID.randomUUID().toString().replace("-", "").take(12)}",
             dedupKey = dedupKey,
             type = AppNotificationType.TRANSACTION,
-            title = if (needsCard) {
-                "Card Payment Detected • Pick Card"
-            } else {
-                "New Transaction Detected"
-            },
+            title = if (needsCard) "Card Payment Detected • Pick Card" else "New Transaction Detected",
             body = "$amtText at ${expense.merchant} • ${expense.category} ($methodLabel)",
             timestamp = expense.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
             isRead = false,
             severity = if (needsCard) 1 else 0,
             relatedExpenseId = expense.id,
             relatedCategory = expense.category,
-            targetAction = if (needsCard) {
-                NotificationTargetAction.PICK_CARD
-            } else {
-                NotificationTargetAction.OPEN_TRANSACTION
-            }
+            targetAction = if (needsCard) NotificationTargetAction.PICK_CARD else NotificationTargetAction.OPEN_TRANSACTION
         )
 
         var changed = false
@@ -281,9 +269,6 @@ object AppNotificationCenter {
         if (changed) publishState()
     }
 
-    /**
-     * Evaluates a category's monthly budget immediately after a background or quick-reply capture.
-     */
     fun checkAndRecordBudgetAlert(context: Context, db: ExpenseDb, category: String) {
         init(context)
         if (!budgetAlertsEnabled || category.isBlank()) return
@@ -316,7 +301,6 @@ object AppNotificationCenter {
         synchronized(LOCK) {
             val mutable = cachedItems.toMutableList()
             if (spent > catItem.budget + 0.005) {
-                // Remove 80% warning once 100% is exceeded
                 if (mutable.removeAll { it.dedupKey == key80 }) changed = true
                 if (key100 !in dismissedKeys) {
                     val over = spent - catItem.budget
@@ -368,16 +352,11 @@ object AppNotificationCenter {
                 }
             }
 
-            if (changed) {
-                persistItemsLocked(context, mutable)
-            }
+            if (changed) persistItemsLocked(context, mutable)
         }
         if (changed) publishState()
     }
 
-    /**
-     * Synchronizes all live alerts (seeded history, budget thresholds, backup reminders & system health).
-     */
     fun syncWithAppState(
         context: Context,
         allTransactions: List<Expense>,
@@ -400,12 +379,10 @@ object AppNotificationCenter {
             val mutable = cachedItems.toMutableList()
             val existingIds = allTransactions.map { it.id }.toHashSet()
 
-            // 0. Prune transaction notifications pointing to deleted records
             if (mutable.removeAll { it.relatedExpenseId > 0L && it.relatedExpenseId !in existingIds }) {
                 changed = true
             }
 
-            // 1. Seed existing auto-detected transactions on first install as already read
             val alreadySeeded = prefs.getBoolean(KEY_SEEDED_HISTORY, false)
             if (!alreadySeeded) {
                 val recentDetected = allTransactions
@@ -441,11 +418,7 @@ object AppNotificationCenter {
                                 severity = if (needsCard) 1 else 0,
                                 relatedExpenseId = tx.id,
                                 relatedCategory = tx.category,
-                                targetAction = if (needsCard) {
-                                    NotificationTargetAction.PICK_CARD
-                                } else {
-                                    NotificationTargetAction.OPEN_TRANSACTION
-                                }
+                                targetAction = if (needsCard) NotificationTargetAction.PICK_CARD else NotificationTargetAction.OPEN_TRANSACTION
                             )
                         )
                         changed = true
@@ -453,7 +426,6 @@ object AppNotificationCenter {
                 }
                 prefs.edit().putBoolean(KEY_SEEDED_HISTORY, true).apply()
             } else if (transactionAlertsEnabled) {
-                // Keep existing detected-transaction cards in sync if merchant/category/card was edited
                 val txById = allTransactions.associateBy { it.id }
                 for (idx in mutable.indices) {
                     val item = mutable[idx]
@@ -465,11 +437,7 @@ object AppNotificationCenter {
                         } else {
                             tx.resolvedTrackedAccount(creditCards) ?: tx.resolvedPaymentMethod()
                         }
-                        val updatedTitle = if (needsCard) {
-                            "Card Payment Detected • Pick Card"
-                        } else {
-                            "New Transaction Detected"
-                        }
+                        val updatedTitle = if (needsCard) "Card Payment Detected • Pick Card" else "New Transaction Detected"
                         val updatedBody = String.format(
                             Locale.US,
                             "RM %.2f at %s • %s (%s)",
@@ -478,11 +446,7 @@ object AppNotificationCenter {
                             tx.category,
                             methodLabel
                         )
-                        val updatedTarget = if (needsCard) {
-                            NotificationTargetAction.PICK_CARD
-                        } else {
-                            NotificationTargetAction.OPEN_TRANSACTION
-                        }
+                        val updatedTarget = if (needsCard) NotificationTargetAction.PICK_CARD else NotificationTargetAction.OPEN_TRANSACTION
                         val updatedSeverity = if (needsCard) 1 else 0
                         if (item.title != updatedTitle ||
                             item.body != updatedBody ||
@@ -502,7 +466,6 @@ object AppNotificationCenter {
                 }
             }
 
-            // 2. Budget Threshold Alerts (80% approaching & 100% exceeded for current month)
             if (budgetAlertsEnabled) {
                 val monthExpenses = allTransactions.filter {
                     monthOf(it.timestamp) == currentMonth && it.isSpendingRecord(creditCards)
@@ -510,7 +473,6 @@ object AppNotificationCenter {
                 val activeBudgetCategories = categories.filter { it.budget > 0.0 }
                 val activeCatKeys = activeBudgetCategories.map { it.name.lowercase(Locale.US) }.toSet()
 
-                // Clean up current-month alerts for categories whose budget was removed
                 val monthPrefix80 = "budget_80_${currentMonth}_"
                 val monthPrefix100 = "budget_100_${currentMonth}_"
                 if (mutable.removeAll { item ->
@@ -591,16 +553,11 @@ object AppNotificationCenter {
                 }
             }
 
-            // 3. Backup Reminders
             val lastBackupAt = BackupPreferences.lastBackupAt
             if (!backupRemindersEnabled || allTransactions.isEmpty()) {
-                if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_") }) {
-                    changed = true
-                }
+                if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_") }) changed = true
             } else if (lastBackupAt <= 0L) {
-                if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_due_") }) {
-                    changed = true
-                }
+                if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_due_") }) changed = true
                 val neverKey = "backup_reminder_never"
                 if (neverKey !in dismissedKeys) {
                     val txCount = allTransactions.size
@@ -617,19 +574,14 @@ object AppNotificationCenter {
                     ) || changed
                 }
             } else {
-                if (mutable.removeAll { it.dedupKey == "backup_reminder_never" }) {
-                    changed = true
-                }
+                if (mutable.removeAll { it.dedupKey == "backup_reminder_never" }) changed = true
                 val backupDate = Instant.ofEpochMilli(lastBackupAt).atZone(zone).toLocalDate()
                 val daysSince = ChronoUnit.DAYS.between(backupDate, today).coerceAtLeast(0L)
 
                 if (daysSince >= backupReminderDays.toLong()) {
                     val cycle = daysSince / backupReminderDays.toLong()
                     val dueKey = "backup_reminder_due_${lastBackupAt}_$cycle"
-                    if (mutable.removeAll {
-                            it.dedupKey.startsWith("backup_reminder_due_") && it.dedupKey != dueKey
-                        }
-                    ) {
+                    if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_due_") && it.dedupKey != dueKey }) {
                         changed = true
                     }
                     if (dueKey !in dismissedKeys) {
@@ -648,13 +600,10 @@ object AppNotificationCenter {
                         ) || changed
                     }
                 } else {
-                    if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_") }) {
-                        changed = true
-                    }
+                    if (mutable.removeAll { it.dedupKey.startsWith("backup_reminder_") }) changed = true
                 }
             }
 
-            // 4. System Notifications (Listener health, popup permission, unassigned cards)
             if (systemAlertsEnabled) {
                 val listenerOffKey = "sys_listener_inactive"
                 if (!listenerOn) {
@@ -700,10 +649,7 @@ object AppNotificationCenter {
                 if (unassigned.isNotEmpty()) {
                     val newest = unassigned.first()
                     val unassignedKey = "sys_unassigned_cards_${newest.id}_${unassigned.size}"
-                    if (mutable.removeAll {
-                            it.dedupKey.startsWith("sys_unassigned_cards_") && it.dedupKey != unassignedKey
-                        }
-                    ) {
+                    if (mutable.removeAll { it.dedupKey.startsWith("sys_unassigned_cards_") && it.dedupKey != unassignedKey }) {
                         changed = true
                     }
                     if (unassignedKey !in dismissedKeys) {
@@ -727,9 +673,7 @@ object AppNotificationCenter {
                         ) || changed
                     }
                 } else {
-                    if (mutable.removeAll { it.dedupKey.startsWith("sys_unassigned_cards_") }) {
-                        changed = true
-                    }
+                    if (mutable.removeAll { it.dedupKey.startsWith("sys_unassigned_cards_") }) changed = true
                 }
 
                 val readyKey = "sys_protection_ready"
@@ -753,9 +697,7 @@ object AppNotificationCenter {
                 }
             }
 
-            if (changed) {
-                persistItemsLocked(context, mutable)
-            }
+            if (changed) persistItemsLocked(context, mutable)
         }
 
         if (changed) publishState()
@@ -1008,6 +950,7 @@ fun NotificationCentreDialog(
     onOpenListener: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -1015,9 +958,13 @@ fun NotificationCentreDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.background
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             NotificationCentreScreen(
                 onOpenTransaction = { id ->
@@ -1103,15 +1050,31 @@ fun NotificationCentreScreen(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White
+                )
+            }
+        }
     ) { padding ->
-        Column(
-            modifier = Modifier
+        val rootMod = if (onClose != null) {
+            Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .statusBarsPadding()
-        ) {
-            // Top App Bar
+                .navigationBarsPadding()
+        } else {
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .statusBarsPadding()
+        }
+
+        Column(modifier = rootMod) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1213,11 +1176,7 @@ fun NotificationCentreScreen(
                                 text = { Text("Mark all as read") },
                                 enabled = unreadTotal > 0,
                                 leadingIcon = {
-                                    Icon(
-                                        imageVector = SpendIcons.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                    Icon(SpendIcons.Check, contentDescription = null, modifier = Modifier.size(17.dp))
                                 },
                                 onClick = {
                                     headerMenuExpanded = false
@@ -1229,11 +1188,7 @@ fun NotificationCentreScreen(
                                 text = { Text("Clear read notifications") },
                                 enabled = hasReadItems,
                                 leadingIcon = {
-                                    Icon(
-                                        imageVector = SpendIcons.Trash,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                    Icon(SpendIcons.Trash, contentDescription = null, modifier = Modifier.size(17.dp))
                                 },
                                 onClick = {
                                     headerMenuExpanded = false
@@ -1252,11 +1207,10 @@ fun NotificationCentreScreen(
                     start = spacing.screenHorizontal,
                     end = spacing.screenHorizontal,
                     top = 4.dp,
-                    bottom = 36.dp
+                    bottom = if (onClose != null) 36.dp else 88.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Purple Summary Hero Card
                 item(key = "notifications_hero") {
                     NotificationSummaryHeroCard(
                         unreadCount = unreadTotal,
@@ -1272,7 +1226,6 @@ fun NotificationCentreScreen(
                     )
                 }
 
-                // 2. Filter Chips Bar
                 item(key = "notifications_filter_chips") {
                     val tabCounts = remember(items, unreadTotal, txCount, budgetCount, backupCount, systemCount) {
                         listOf(
@@ -1303,11 +1256,7 @@ fun NotificationCentreScreen(
                                     text = "${tab.label} ($count)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) {
-                                        if (colors.isDark) Color(0xFF1A0942) else Color.White
-                                    } else {
-                                        colors.textPrimary
-                                    },
+                                    color = if (selected) colors.onBrandPrimary else colors.textPrimary,
                                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                                 )
                             }
@@ -1315,7 +1264,6 @@ fun NotificationCentreScreen(
                     }
                 }
 
-                // 3. Notification Feed or Clean Empty State
                 if (filteredItems.isEmpty()) {
                     item(key = "empty_notifications") {
                         EmptyNotificationsCard(
@@ -1332,14 +1280,10 @@ fun NotificationCentreScreen(
                                 AppNotificationCenter.markRead(context, item.id, read = true)
                                 when (item.targetAction) {
                                     NotificationTargetAction.OPEN_TRANSACTION -> {
-                                        if (item.relatedExpenseId > 0L) {
-                                            onOpenTransaction(item.relatedExpenseId)
-                                        }
+                                        if (item.relatedExpenseId > 0L) onOpenTransaction(item.relatedExpenseId)
                                     }
                                     NotificationTargetAction.PICK_CARD -> {
-                                        if (item.relatedExpenseId > 0L) {
-                                            onPickCardForTransaction(item.relatedExpenseId)
-                                        }
+                                        if (item.relatedExpenseId > 0L) onPickCardForTransaction(item.relatedExpenseId)
                                     }
                                     NotificationTargetAction.OPEN_BUDGETS -> onOpenBudgets()
                                     NotificationTargetAction.OPEN_BACKUP -> onOpenBackup()
@@ -1347,8 +1291,7 @@ fun NotificationCentreScreen(
                                 }
                             },
                             onToggleRead = {
-                                val nextRead = !item.isRead
-                                AppNotificationCenter.markRead(context, item.id, read = nextRead)
+                                AppNotificationCenter.markRead(context, item.id, read = !item.isRead)
                             },
                             onDismiss = {
                                 AppNotificationCenter.dismissNotification(context, item.id)
@@ -1393,9 +1336,7 @@ private fun NotificationSummaryHeroCard(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (unreadCount > 0) Color(0xFFFBBF24) else Color(0xFF22B573)
-                            )
+                            .background(if (unreadCount > 0) Color(0xFFFBBF24) else Color(0xFF34D399))
                     )
                     Text(
                         text = if (unreadCount > 0) "$unreadCount UNREAD" else "ALL CAUGHT UP",
@@ -1546,7 +1487,7 @@ private fun NotificationItemCard(
                     .fillMaxSize()
                     .padding(horizontal = 4.dp, vertical = 2.dp)
                     .clip(RoundedCornerShape(SpendRadius.card))
-                    .background(colors.danger)
+                    .background(colors.dangerSolid)
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
@@ -1557,13 +1498,13 @@ private fun NotificationItemCard(
                     Icon(
                         imageVector = SpendIcons.Trash,
                         contentDescription = "Dismiss",
-                        tint = Color.White,
+                        tint = colors.onDangerSolid,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = "Dismiss",
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White
+                        color = colors.onDangerSolid
                     )
                 }
             }
@@ -1574,11 +1515,7 @@ private fun NotificationItemCard(
             color = colors.surfaceCard,
             border = BorderStroke(
                 width = if (!item.isRead) 1.4.dp else 1.dp,
-                color = if (!item.isRead) {
-                    colors.brandSecondary.copy(alpha = 0.55f)
-                } else {
-                    colors.cardBorder
-                }
+                color = if (!item.isRead) colors.brandSecondary.copy(alpha = 0.58f) else colors.cardBorder
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1592,14 +1529,11 @@ private fun NotificationItemCard(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Type / Category Squircle Badge
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (item.isRead) container.copy(alpha = 0.72f) else container
-                        ),
+                        .background(if (item.isRead) container.copy(alpha = 0.78f) else container),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1610,7 +1544,6 @@ private fun NotificationItemCard(
                     )
                 }
 
-                // Title, Unread Dot, Body & Metadata Footer
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -1643,7 +1576,7 @@ private fun NotificationItemCard(
                     Text(
                         text = maskAmountsInNotification(item.body, amountsHidden),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (!item.isRead) colors.textPrimary.copy(alpha = 0.88f) else colors.textSecondary,
+                        color = if (!item.isRead) colors.textPrimary.copy(alpha = 0.9f) else colors.textSecondary,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1659,7 +1592,8 @@ private fun NotificationItemCard(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(SpendRadius.xs),
-                                color = colors.surfaceSubtle
+                                color = colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, colors.cardBorder)
                             ) {
                                 Text(
                                     text = item.type.label,
@@ -1686,7 +1620,6 @@ private fun NotificationItemCard(
                     }
                 }
 
-                // Read/Unread & Dismiss Menu
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
@@ -1707,11 +1640,7 @@ private fun NotificationItemCard(
                         DropdownMenuItem(
                             text = { Text(if (item.isRead) "Mark as unread" else "Mark as read") },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = SpendIcons.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Icon(SpendIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -1721,11 +1650,7 @@ private fun NotificationItemCard(
                         DropdownMenuItem(
                             text = { Text(actionHint) },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = SpendIcons.ChevronRight,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Icon(SpendIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -1735,12 +1660,7 @@ private fun NotificationItemCard(
                         DropdownMenuItem(
                             text = { Text("Dismiss", color = colors.danger) },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = SpendIcons.Trash,
-                                    contentDescription = null,
-                                    tint = colors.danger,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Icon(SpendIcons.Trash, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -1841,7 +1761,7 @@ private fun EmptyNotificationsCard(
                     NotificationFilterTab.BACKUP ->
                         "Your backup status looks healthy. Periodic backup reminders appear here when due."
                     else ->
-                        "New payment detections, budget alerts, and system updates will appear here automatically."
+                        "New payment detections, budget alerts, and system updates appear here automatically."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
