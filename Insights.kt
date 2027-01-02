@@ -97,8 +97,8 @@ private val ChartFallbackColorsLight = listOf(
 )
 
 private val ChartFallbackColorsDark = listOf(
-    Color(0xFF9E7BFF),
-    Color(0xFFB392FF),
+    Color(0xFFA78BFA),
+    Color(0xFFC4B5FD),
     Color(0xFFFB923C),
     Color(0xFF60A5FA),
     Color(0xFF4ADE80),
@@ -110,7 +110,7 @@ private val ChartFallbackColorsDark = listOf(
 )
 
 /**
- * Full-screen dialog wrapper used from Home Dashboard quick actions & budget overview tile.
+ * Full-screen dialog wrapper used when opened as a standalone modal.
  */
 @Composable
 fun InsightsDialog(
@@ -120,6 +120,7 @@ fun InsightsDialog(
     month: YearMonth,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -127,9 +128,13 @@ fun InsightsDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.background
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             BudgetAnalyticsScreen(
                 db = db,
@@ -143,7 +148,7 @@ fun InsightsDialog(
 }
 
 /**
- * Dedicated Budget & Analytics screen (reusable both as a full-screen modal and future Reports tab).
+ * Dedicated Budget & Analytics screen (reusable both as the Reports tab and a full-screen modal).
  */
 @Composable
 fun BudgetAnalyticsScreen(
@@ -175,7 +180,6 @@ fun BudgetAnalyticsScreen(
     var monthlyTrendView by remember { mutableStateOf(MonthlyTrendView.SIX_MONTHS) }
     var budgetTarget by remember { mutableStateOf<CategoryItem?>(null) }
 
-    // Active period dates & labels
     val selectedWeekStart = remember(today, weekOffset) {
         today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(weekOffset.toLong())
     }
@@ -219,7 +223,6 @@ fun BudgetAnalyticsScreen(
         AnalyticsTimeframe.ALL_TIME -> false
     }
 
-    // Filter transactions belonging to the active timeframe
     val periodTransactions = remember(
         allTransactions,
         timeframe,
@@ -257,7 +260,6 @@ fun BudgetAnalyticsScreen(
     }
     val expenseTxCount = periodExpensesList.size
 
-    // Elapsed active days in period for realistic Daily Spending Average
     val elapsedDaysInPeriod = remember(
         timeframe,
         weekOffset,
@@ -304,7 +306,6 @@ fun BudgetAnalyticsScreen(
         periodExpenseTotal / elapsedDaysInPeriod.toDouble()
     } else 0.0
 
-    // Budget Utilisation & Remaining Budget calculations
     val totalMonthlyBudget = remember(categories) {
         categories.filter { it.budget > 0.0 }.sumOf { it.budget }
     }
@@ -376,8 +377,7 @@ fun BudgetAnalyticsScreen(
         }
     }
 
-    // Category spending breakdown for Donut Chart & Highest Spending Categories
-    val categorySlices = remember(periodExpensesList, categories, colors.isDark) {
+    val categorySlices = remember(periodExpensesList, categories, colors.isDark, CategoryPalette.styleRevision) {
         if (periodExpensesList.isEmpty() || periodExpenseTotal <= 0.0) {
             emptyList()
         } else {
@@ -416,7 +416,6 @@ fun BudgetAnalyticsScreen(
         }
     }
 
-    // Buckets for Grouped Bar Chart (Income vs Expenses across sub-periods)
     val cashFlowBuckets = remember(
         allTransactions,
         timeframe,
@@ -436,7 +435,6 @@ fun BudgetAnalyticsScreen(
         )
     }
 
-    // Points for Interactive Line Chart (Spending Trends)
     val trendPoints = remember(
         allTransactions,
         timeframe,
@@ -460,7 +458,6 @@ fun BudgetAnalyticsScreen(
         )
     }
 
-    // Monthly spend map for the Category Budgets section (always accurate 1:1 against monthly limits)
     val budgetReferenceMonth = if (timeframe == AnalyticsTimeframe.MONTHLY) selectedMonth else currentMonth
     val monthlySpendByCategory = remember(allTransactions, budgetReferenceMonth) {
         allTransactions
@@ -469,13 +466,18 @@ fun BudgetAnalyticsScreen(
             .mapValues { (_, list) -> list.sumOf { it.amount } }
     }
 
-    Column(
-        modifier = Modifier
+    val containerModifier = if (onClose != null) {
+        Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-    ) {
-        // Top App Bar
+    } else {
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+    }
+
+    Column(modifier = containerModifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -549,11 +551,10 @@ fun BudgetAnalyticsScreen(
                 start = spacing.screenHorizontal,
                 end = spacing.screenHorizontal,
                 top = 4.dp,
-                bottom = 36.dp
+                bottom = if (onClose != null) 36.dp else 88.dp
             ),
             verticalArrangement = Arrangement.spacedBy(spacing.sectionGap)
         ) {
-            // 1. Timeframe Switcher (Weekly / Monthly / Yearly / All Time)
             item(key = "timeframe_switcher") {
                 TimeframeSegmentedBar(
                     selected = timeframe,
@@ -561,7 +562,6 @@ fun BudgetAnalyticsScreen(
                 )
             }
 
-            // 2. Purple Hero Spending Overview + Daily Average
             item(key = "period_overview_hero") {
                 AnalyticsOverviewHeroCard(
                     timeframe = timeframe,
@@ -594,7 +594,6 @@ fun BudgetAnalyticsScreen(
                 )
             }
 
-            // 3. Budget Utilisation % & Remaining Budget Card
             item(key = "budget_health_card") {
                 BudgetUtilisationCard(
                     budgetTarget = effectiveBudgetTarget,
@@ -604,7 +603,6 @@ fun BudgetAnalyticsScreen(
                 )
             }
 
-            // 4. Interactive Donut Chart — Spending by Category
             item(key = "category_donut_chart") {
                 InteractiveCategoryDonutCard(
                     slices = categorySlices,
@@ -613,7 +611,6 @@ fun BudgetAnalyticsScreen(
                 )
             }
 
-            // 5. Income vs Expenses Comparison + Interactive Grouped Bar Chart
             item(key = "income_vs_expenses_chart") {
                 IncomeVsExpensesCard(
                     periodIncome = periodIncomeTotal,
@@ -623,7 +620,6 @@ fun BudgetAnalyticsScreen(
                 )
             }
 
-            // 6. Spending Trends — Interactive Smooth Line Chart
             item(key = "spending_trends_line_chart") {
                 SpendingTrendsLineCard(
                     timeframe = timeframe,
@@ -634,7 +630,6 @@ fun BudgetAnalyticsScreen(
                 )
             }
 
-            // 7. Highest Spending Categories Leaderboard
             if (categorySlices.isNotEmpty()) {
                 item(key = "highest_categories_card") {
                     HighestSpendingCategoriesCard(
@@ -644,7 +639,6 @@ fun BudgetAnalyticsScreen(
                 }
             }
 
-            // 8. Per-Category Monthly Budgets (Tap any category to set/edit budget)
             item(key = "category_budgets_manager") {
                 CategoryBudgetsManagerCard(
                     categories = categories,
@@ -657,13 +651,15 @@ fun BudgetAnalyticsScreen(
         }
     }
 
-    // Set / Edit Monthly Category Budget Modal
     budgetTarget?.let { cat ->
         var amountText by remember(cat.id) {
             mutableStateOf(if (cat.budget > 0) String.format(Locale.US, "%.2f", cat.budget) else "")
         }
         AlertDialog(
             onDismissRequest = { budgetTarget = null },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("${cat.name} Monthly Budget") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -683,17 +679,23 @@ fun BudgetAnalyticsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val value = if (amountText.isBlank()) {
-                        0.0
-                    } else {
-                        amountText.replace(",", ".").toDoubleOrNull()
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
+                    onClick = {
+                        val value = if (amountText.isBlank()) {
+                            0.0
+                        } else {
+                            amountText.replace(",", ".").toDoubleOrNull()
+                        }
+                        if (value != null && value >= 0.0) {
+                            db.setBudget(cat.id, value)
+                            budgetTarget = null
+                        }
                     }
-                    if (value != null && value >= 0.0) {
-                        db.setBudget(cat.id, value)
-                        budgetTarget = null
-                    }
-                }) {
+                ) {
                     Text("Save")
                 }
             },
@@ -738,11 +740,7 @@ private fun TimeframeSegmentedBar(
                         text = mode.label,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) {
-                            if (colors.isDark) Color(0xFF1A0942) else Color.White
-                        } else {
-                            colors.textSecondary
-                        },
+                        color = if (isSelected) colors.onBrandPrimary else colors.textSecondary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
                     )
@@ -984,7 +982,7 @@ private fun BudgetUtilisationCard(
                     .fillMaxWidth()
                     .height(10.dp)
                     .clip(RoundedCornerShape(SpendRadius.pill))
-                    .background(colors.divider)
+                    .background(colors.progressTrack)
             ) {
                 Box(
                     modifier = Modifier
@@ -1084,7 +1082,6 @@ private fun InteractiveCategoryDonutCard(
         if (slices.isEmpty()) {
             EmptyChartPlaceholder(message = "Add or capture expenses to view category distribution.")
         } else {
-            // Precompute cumulative sweep angles starting at 12 o'clock (0..360 clockwise)
             val sliceRanges = remember(slices) {
                 val list = mutableListOf<Triple<CategorySpendSlice, Float, Float>>()
                 var cursor = 0f
@@ -1143,6 +1140,23 @@ private fun InteractiveCategoryDonutCard(
                     val baseStroke = 26.dp.toPx()
                     val selectedStroke = 32.dp.toPx()
                     val gapDegrees = if (sliceRanges.size > 1) 2.4f else 0f
+                    val dimmedAlpha = if (colors.isDark) 0.42f else 0.32f
+
+                    // Subtle background ring track for dark-surface definition
+                    val trackInset = (selectedStroke - baseStroke) / 2f + baseStroke / 2f + 4.dp.toPx()
+                    val trackDiameter = minOf(size.width, size.height) - trackInset * 2f
+                    drawArc(
+                        color = colors.progressTrack.copy(alpha = if (colors.isDark) 0.55f else 0.65f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(
+                            (size.width - trackDiameter) / 2f,
+                            (size.height - trackDiameter) / 2f
+                        ),
+                        size = Size(trackDiameter, trackDiameter),
+                        style = Stroke(width = baseStroke, cap = StrokeCap.Butt)
+                    )
 
                     sliceRanges.forEach { (slice, startClockwise, endClockwise) ->
                         val isSelected = selectedSlice?.name.equals(slice.name, ignoreCase = true)
@@ -1156,7 +1170,7 @@ private fun InteractiveCategoryDonutCard(
                         val alpha = when {
                             selectedSlice == null -> 1f
                             isSelected -> 1f
-                            else -> 0.35f
+                            else -> dimmedAlpha
                         }
 
                         drawArc(
@@ -1174,7 +1188,6 @@ private fun InteractiveCategoryDonutCard(
                     }
                 }
 
-                // Donut Center Readout
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.widthIn(max = 128.dp)
@@ -1232,7 +1245,6 @@ private fun InteractiveCategoryDonutCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Interactive Legend Chips
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1241,8 +1253,15 @@ private fun InteractiveCategoryDonutCard(
                     val isSelected = selectedSlice?.name.equals(slice.name, ignoreCase = true)
                     Surface(
                         shape = RoundedCornerShape(SpendRadius.pill),
-                        color = if (isSelected) slice.color.copy(alpha = 0.16f) else colors.surfaceSubtle,
-                        border = if (isSelected) BorderStroke(1.dp, slice.color) else null,
+                        color = if (isSelected) {
+                            slice.color.copy(alpha = if (colors.isDark) 0.24f else 0.16f)
+                        } else {
+                            colors.surfaceSubtle
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) slice.color else colors.cardBorder
+                        ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(SpendRadius.pill))
                             .clickable {
@@ -1342,7 +1361,6 @@ private fun IncomeVsExpensesCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Period Summary Strip
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1357,7 +1375,7 @@ private fun IncomeVsExpensesCard(
                 modifier = Modifier.weight(1f),
                 label = "Expenses",
                 value = formatFintechMoney(periodExpense, amountsHidden),
-                accent = colors.brandSecondary
+                accent = colors.chartExpenseBar
             )
             CashFlowMiniStat(
                 modifier = Modifier.weight(1f),
@@ -1370,12 +1388,12 @@ private fun IncomeVsExpensesCard(
         if (buckets.isNotEmpty()) {
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Selected Bucket Callout Banner
             activeBucket?.let { bucket ->
                 val bucketNet = bucket.income - bucket.expense
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.sm),
                     color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1426,11 +1444,10 @@ private fun IncomeVsExpensesCard(
                 val slotWidth = size.width / buckets.size.toFloat()
                 val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
-                // Horizontal gridlines
                 for (step in 0..3) {
                     val y = topPad + chartHeight * (step / 3f)
                     drawLine(
-                        color = colors.divider,
+                        color = colors.chartGrid,
                         start = Offset(0f, y),
                         end = Offset(size.width, y),
                         strokeWidth = 1.dp.toPx(),
@@ -1444,7 +1461,7 @@ private fun IncomeVsExpensesCard(
 
                     if (isSelected) {
                         drawRoundRect(
-                            color = colors.accentLavender.copy(alpha = if (colors.isDark) 0.45f else 0.7f),
+                            color = colors.accentLavender.copy(alpha = if (colors.isDark) 0.55f else 0.7f),
                             topLeft = Offset(slotLeft + 2.dp.toPx(), 2.dp.toPx()),
                             size = Size((slotWidth - 4.dp.toPx()).coerceAtLeast(4f), size.height - 2.dp.toPx()),
                             cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
@@ -1473,7 +1490,7 @@ private fun IncomeVsExpensesCard(
 
                     if (expenseHeight > 0f) {
                         drawRoundRect(
-                            color = colors.brandSecondary,
+                            color = colors.chartExpenseBar,
                             topLeft = Offset(startX + barWidth + pairGap, baselineY - expenseHeight),
                             size = Size(barWidth, expenseHeight),
                             cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
@@ -1482,7 +1499,6 @@ private fun IncomeVsExpensesCard(
                 }
             }
 
-            // X-Axis Labels
             Row(modifier = Modifier.fillMaxWidth()) {
                 buckets.forEachIndexed { idx, bucket ->
                     val showLabel = buckets.size <= 8 || idx % 2 == 0 || idx == safeIndex
@@ -1514,6 +1530,7 @@ private fun CashFlowMiniStat(
     Surface(
         shape = RoundedCornerShape(SpendRadius.sm),
         color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.cardBorder),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1590,7 +1607,8 @@ private fun SpendingTrendsLineCard(
             if (timeframe == AnalyticsTimeframe.MONTHLY) {
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.pill),
-                    color = colors.surfaceSubtle
+                    color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.cardBorder)
                 ) {
                     Row(modifier = Modifier.padding(3.dp)) {
                         MonthlyTrendView.values().forEach { mode ->
@@ -1606,11 +1624,7 @@ private fun SpendingTrendsLineCard(
                                     text = if (mode == MonthlyTrendView.SIX_MONTHS) "6M" else "Daily",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isSelected) {
-                                        if (colors.isDark) Color(0xFF1A0942) else Color.White
-                                    } else {
-                                        colors.textSecondary
-                                    },
+                                    color = if (isSelected) colors.onBrandPrimary else colors.textSecondary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
@@ -1633,6 +1647,7 @@ private fun SpendingTrendsLineCard(
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.sm),
                     color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1715,7 +1730,7 @@ private fun SpendingTrendsLineCard(
                 for (step in 0..3) {
                     val y = padTop + usableH * (step / 3f)
                     drawLine(
-                        color = colors.divider,
+                        color = colors.chartGrid,
                         start = Offset(0f, y),
                         end = Offset(size.width, y),
                         strokeWidth = 1.dp.toPx(),
@@ -1751,13 +1766,16 @@ private fun SpendingTrendsLineCard(
                         close()
                     }
 
+                    val fillStartColor = if (colors.isDark) {
+                        colors.brandPrimary.copy(alpha = 0.36f)
+                    } else {
+                        colors.brandSecondary.copy(alpha = 0.22f)
+                    }
+
                     drawPath(
                         path = fillPath,
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                colors.brandSecondary.copy(alpha = if (colors.isDark) 0.34f else 0.22f),
-                                colors.brandSecondary.copy(alpha = 0.0f)
-                            ),
+                            colors = listOf(fillStartColor, fillStartColor.copy(alpha = 0.0f)),
                             startY = padTop,
                             endY = baselineY
                         )
@@ -1774,10 +1792,9 @@ private fun SpendingTrendsLineCard(
                     )
                 }
 
-                // Vertical cursor & point dots
                 val selCoord = coords[safeIndex]
                 drawLine(
-                    color = colors.brandSecondary.copy(alpha = 0.5f),
+                    color = colors.brandSecondary.copy(alpha = if (colors.isDark) 0.65f else 0.5f),
                     start = Offset(selCoord.x, padTop / 2f),
                     end = Offset(selCoord.x, baselineY),
                     strokeWidth = 1.2.dp.toPx(),
@@ -1788,7 +1805,7 @@ private fun SpendingTrendsLineCard(
                 coords.forEachIndexed { idx, ptOffset ->
                     if (idx == safeIndex) {
                         drawCircle(
-                            color = colors.brandSecondary.copy(alpha = 0.24f),
+                            color = colors.brandPrimary.copy(alpha = if (colors.isDark) 0.32f else 0.24f),
                             radius = 9.dp.toPx(),
                             center = ptOffset
                         )
@@ -1809,7 +1826,7 @@ private fun SpendingTrendsLineCard(
                             center = ptOffset
                         )
                         drawCircle(
-                            color = colors.brandSecondary,
+                            color = colors.chartExpenseBar,
                             radius = 2.3.dp.toPx(),
                             center = ptOffset
                         )
@@ -1817,7 +1834,6 @@ private fun SpendingTrendsLineCard(
                 }
             }
 
-            // X-Axis Labels (smart thinning for 28–31 daily points)
             if (points.size <= 12) {
                 Row(modifier = Modifier.fillMaxWidth()) {
                     points.forEachIndexed { idx, pt ->
@@ -1942,7 +1958,7 @@ private fun HighestSpendingCategoriesCard(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(SpendRadius.pill))
-                            .background(colors.divider)
+                            .background(colors.progressTrack)
                     ) {
                         Box(
                             modifier = Modifier
@@ -1959,7 +1975,7 @@ private fun HighestSpendingCategoriesCard(
 }
 
 /**
- * Interactive Category Monthly Budgets Manager (preserves existing tap-to-set budget workflow)
+ * Interactive Category Monthly Budgets Manager
  */
 @Composable
 private fun CategoryBudgetsManagerCard(
@@ -2010,7 +2026,7 @@ private fun CategoryBudgetsManagerCard(
                 val ratio = if (hasBudget) spent / cat.budget else 0.0
                 val remaining = cat.budget - spent
                 val isOver = hasBudget && remaining < -0.005
-                val visual = CategoryPalette.resolve(cat.name, colors.isDark)
+                val visual = CategoryPalette.resolve(cat.name, colors.isDark, cat.colorHex)
 
                 val barColor = when {
                     !hasBudget -> visual.tint
@@ -2022,6 +2038,7 @@ private fun CategoryBudgetsManagerCard(
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.md),
                     color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(SpendRadius.md))
@@ -2044,7 +2061,7 @@ private fun CategoryBudgetsManagerCard(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = SpendIcons.forCategory(cat.name),
+                                    imageVector = SpendIcons.forCategory(cat.name, explicitKey = cat.iconKey),
                                     contentDescription = cat.name,
                                     tint = visual.tint,
                                     modifier = Modifier.size(17.dp)
@@ -2103,7 +2120,7 @@ private fun CategoryBudgetsManagerCard(
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(RoundedCornerShape(SpendRadius.pill))
-                                    .background(colors.divider)
+                                    .background(colors.progressTrack)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -2127,6 +2144,7 @@ private fun EmptyChartPlaceholder(message: String) {
     Surface(
         shape = RoundedCornerShape(SpendRadius.md),
         color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
