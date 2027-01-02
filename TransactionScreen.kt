@@ -190,7 +190,6 @@ fun filterAndSortTransactions(
         creditCards.any { it.name.equals(filterMethod, ignoreCase = true) }
 
     val filtered = allExpenses.filter { item ->
-        // 1. Date / Period check
         val matchesDate = if (dateBounds != null) {
             item.timestamp in dateBounds.first..dateBounds.second
         } else {
@@ -198,7 +197,6 @@ fun filterAndSortTransactions(
         }
         if (!matchesDate) return@filter false
 
-        // 2. Transaction Type check
         val matchesType = when (filterState.typeFilter) {
             TransactionTypeFilter.ALL -> true
             TransactionTypeFilter.EXPENSE_ONLY -> !item.isIncome
@@ -206,12 +204,10 @@ fun filterAndSortTransactions(
         }
         if (!matchesType) return@filter false
 
-        // 3. Category check
         val matchesCategory = selectedCategory.equals("All", ignoreCase = true) ||
             item.category.equals(selectedCategory, ignoreCase = true)
         if (!matchesCategory) return@filter false
 
-        // 4. Account / Payment Method check
         val resolvedMethod = item.resolvedPaymentMethod()
         val trackedAccount = item.resolvedTrackedAccount(creditCards)
         val matchesPayment = when {
@@ -225,7 +221,6 @@ fun filterAndSortTransactions(
         }
         if (!matchesPayment) return@filter false
 
-        // 5. Search query check
         if (q.isBlank()) {
             true
         } else {
@@ -454,11 +449,7 @@ fun TransactionSearchAndFilterBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    val fg = if (activeCount > 0) {
-                        if (colors.isDark) Color(0xFF1A0942) else Color.White
-                    } else {
-                        colors.brandPrimary
-                    }
+                    val fg = if (activeCount > 0) colors.onBrandPrimary else colors.brandPrimary
                     Icon(
                         imageVector = SpendIcons.Filter,
                         contentDescription = "Filters",
@@ -528,6 +519,7 @@ private fun ActiveFilterPill(label: String, onRemove: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(SpendRadius.pill),
         color = colors.accentLavender,
+        border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.35f)),
         modifier = Modifier
             .clip(RoundedCornerShape(SpendRadius.pill))
             .clickable { onRemove() }
@@ -733,7 +725,10 @@ fun TransactionFilterSheet(
                     onDismiss()
                 },
                 shape = RoundedCornerShape(SpendRadius.md),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
@@ -741,7 +736,8 @@ fun TransactionFilterSheet(
                 Text(
                     text = "Apply Filters",
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBrandPrimary
                 )
             }
 
@@ -799,15 +795,13 @@ private fun SelectablePill(
 ) {
     val colors = SpendTheme.colors
     val bg = if (selected) colors.brandPrimary else colors.surfaceSubtle
-    val fg = if (selected) {
-        if (colors.isDark) Color(0xFF1A0942) else Color.White
-    } else {
-        colors.textPrimary
-    }
+    val fg = if (selected) colors.onBrandPrimary else colors.textPrimary
+    val borderColor = if (selected) colors.brandPrimary else colors.cardBorder
 
     Surface(
         shape = RoundedCornerShape(SpendRadius.pill),
         color = bg,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
             .clip(RoundedCornerShape(SpendRadius.pill))
             .clickable { onClick() }
@@ -819,6 +813,7 @@ private fun SelectablePill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -994,6 +989,7 @@ fun TransactionEditorDialog(
     val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
     val canSave = parsedAmount > 0.0
     val accentColor = if (isIncome) colors.success else colors.brandPrimary
+    val accentOnColor = if (isIncome) colors.onSuccess else colors.onBrandPrimary
     val accentContainer = if (isIncome) colors.successContainer else colors.accentLavender
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, dd MMM yyyy", Locale.US) }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("hh:mm a", Locale.US) }
@@ -1005,6 +1001,11 @@ fun TransactionEditorDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.surfaceCard
+        )
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = colors.background
@@ -1101,6 +1102,7 @@ fun TransactionEditorDialog(
                                 icon = SpendIcons.TrendDown,
                                 selected = !isIncome,
                                 activeColor = colors.brandPrimary,
+                                activeContentColor = colors.onBrandPrimary,
                                 onClick = {
                                     if (isIncome) {
                                         isIncome = false
@@ -1116,6 +1118,7 @@ fun TransactionEditorDialog(
                                 icon = SpendIcons.TrendUp,
                                 selected = isIncome,
                                 activeColor = colors.success,
+                                activeContentColor = colors.onSuccess,
                                 onClick = {
                                     if (!isIncome) {
                                         isIncome = true
@@ -1166,7 +1169,7 @@ fun TransactionEditorDialog(
                                     Text(
                                         text = "0.00",
                                         style = MaterialTheme.typography.displayLarge,
-                                        color = colors.textSecondary.copy(alpha = 0.38f)
+                                        color = colors.textSecondary.copy(alpha = 0.42f)
                                     )
                                 }
                                 BasicTextField(
@@ -1195,6 +1198,7 @@ fun TransactionEditorDialog(
                                 Surface(
                                     shape = RoundedCornerShape(SpendRadius.pill),
                                     color = colors.surfaceSubtle,
+                                    border = BorderStroke(1.dp, colors.cardBorder),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(SpendRadius.pill))
                                         .clickable {
@@ -1278,6 +1282,7 @@ fun TransactionEditorDialog(
                                     Surface(
                                         shape = RoundedCornerShape(SpendRadius.pill),
                                         color = colors.surfaceSubtle,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(SpendRadius.pill))
                                             .clickable {
@@ -1533,6 +1538,7 @@ fun TransactionEditorDialog(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
+                        val buttonFg = if (canSave) accentOnColor else colors.textSecondary.copy(alpha = 0.6f)
                         Button(
                             enabled = canSave,
                             onClick = {
@@ -1589,7 +1595,10 @@ fun TransactionEditorDialog(
                             },
                             shape = RoundedCornerShape(SpendRadius.md),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = accentColor
+                                containerColor = accentColor,
+                                contentColor = accentOnColor,
+                                disabledContainerColor = colors.surfaceSubtle,
+                                disabledContentColor = colors.textSecondary.copy(alpha = 0.6f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1598,7 +1607,7 @@ fun TransactionEditorDialog(
                             Icon(
                                 imageVector = SpendIcons.Check,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = buttonFg,
                                 modifier = Modifier.size(19.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -1610,7 +1619,7 @@ fun TransactionEditorDialog(
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = buttonFg
                             )
                         }
                     }
@@ -1638,6 +1647,9 @@ fun TransactionEditorDialog(
         )
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("Select Time") },
             text = {
                 Box(
@@ -1648,10 +1660,16 @@ fun TransactionEditorDialog(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    selectedTime = LocalTime.of(timeState.hour, timeState.minute)
-                    showTimePicker = false
-                }) {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
+                    onClick = {
+                        selectedTime = LocalTime.of(timeState.hour, timeState.minute)
+                        showTimePicker = false
+                    }
+                ) {
                     Text("OK")
                 }
             },
@@ -1711,9 +1729,12 @@ private fun SegmentedTypeTab(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     activeColor: Color,
+    activeContentColor: Color,
     onClick: () -> Unit
 ) {
     val colors = SpendTheme.colors
+    val contentFg = if (selected) activeContentColor else colors.textSecondary
+
     Surface(
         shape = RoundedCornerShape(SpendRadius.pill),
         color = if (selected) activeColor else Color.Transparent,
@@ -1729,15 +1750,15 @@ private fun SegmentedTypeTab(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) Color.White else colors.textSecondary,
+                tint = contentFg,
                 modifier = Modifier.size(17.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (selected) Color.White else colors.textSecondary
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = contentFg
             )
         }
     }
@@ -1750,17 +1771,25 @@ private fun FintechDatePickerModal(
     onDateSelected: (LocalDate) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     val pickerState = rememberDatePickerState(
         initialSelectedDateMillis = localDateToUtcMillis(initialDate)
     )
     DatePickerDialog(
         onDismissRequest = onDismiss,
+        colors = DatePickerDefaults.colors(containerColor = colors.surfaceCard),
         confirmButton = {
-            Button(onClick = {
-                val millis = pickerState.selectedDateMillis
-                val chosen = if (millis != null) utcMillisToLocalDate(millis) else initialDate
-                onDateSelected(chosen)
-            }) {
+            Button(
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
+                onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    val chosen = if (millis != null) utcMillisToLocalDate(millis) else initialDate
+                    onDateSelected(chosen)
+                }
+            ) {
                 Text("Select")
             }
         },
@@ -1781,9 +1810,13 @@ private fun QuickTextPromptDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     var value by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
         title = { Text(title) },
         text = {
             OutlinedTextField(
@@ -1795,7 +1828,13 @@ private fun QuickTextPromptDialog(
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(value) }) {
+            Button(
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
+                onClick = { onConfirm(value) }
+            ) {
                 Text("Add")
             }
         },
