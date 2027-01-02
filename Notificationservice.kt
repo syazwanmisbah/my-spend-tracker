@@ -130,6 +130,37 @@ class ExpenseNotificationService : NotificationListenerService() {
         }
         if (primaryText.isBlank() && title.isBlank()) return
 
+        val isSmsApp = sbn.packageName in NotificationDebugLog.smsPackages
+        val isMonitoredOrLogAll = !isSmsApp && (
+            sbn.packageName in TransactionParser.allowedPackages ||
+                NotificationDebugLog.isLogAllEnabled(applicationContext)
+            )
+
+        // 0. Foreign-currency guard: never save as RM and never trigger a hidden-amount QR prompt.
+        // Record in Debug Log only (SMS apps stay excluded to preserve SMS privacy).
+        val foreignCcy = if (!isSmsApp) {
+            TransactionParser.detectForeignCurrency(sbn.packageName, title, primaryText)
+                ?: if (normalText.isNotBlank() && normalText != primaryText) {
+                    TransactionParser.detectForeignCurrency(sbn.packageName, title, normalText)
+                } else null
+        } else null
+
+        if (foreignCcy != null) {
+            if (isMonitoredOrLogAll) {
+                val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
+                if (NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) {
+                    NotificationDebugLog.add(
+                        applicationContext,
+                        sbn.packageName,
+                        title,
+                        primaryText,
+                        "FOREIGN-CCY:$foreignCcy"
+                    )
+                }
+            }
+            return
+        }
+
         // 1. Blind QR payment prompt (MAE or ShopeePay via Samsung Wallet)
         val blindProvider = TransactionParser.detectBlindQrProvider(sbn.packageName, title, primaryText)
         if (blindProvider != null) {
@@ -150,19 +181,17 @@ class ExpenseNotificationService : NotificationListenerService() {
         val sbnKey = "${sbn.packageName}|${sbn.id}|${sbn.postTime}|${title.hashCode()}|${primaryText.hashCode()}"
         if (!NotificationDebugLog.markSeenIfNew(applicationContext, sbnKey)) return
 
-        // 2. Parse bank, wallet, or bill-payment notifications
+        // 2. Parse RM bank, wallet, or bill-payment notifications
         val parsedExpense = TransactionParser.parse(sbn.packageName, title, primaryText, sbn.postTime)
             ?: if (normalText.isNotBlank() && normalText != primaryText) {
                 TransactionParser.parse(sbn.packageName, title, normalText, sbn.postTime)
             } else null
 
-        // Only log SMS notifications if they matched an actual bill payment
-        val isSmsApp = sbn.packageName in NotificationDebugLog.smsPackages
+        // Only log SMS notifications if they matched an actual RM0 bill payment
         val shouldLogDebug = if (isSmsApp) {
             parsedExpense != null
         } else {
-            sbn.packageName in TransactionParser.allowedPackages ||
-                NotificationDebugLog.isLogAllEnabled(applicationContext)
+            isMonitoredOrLogAll
         }
 
         if (parsedExpense != null) {
@@ -180,7 +209,9 @@ class ExpenseNotificationService : NotificationListenerService() {
             if (saved != null) {
                 lastAutoExpenseAt = System.currentTimeMillis()
                 AppNotificationCenter.recordDetectedTransaction(applicationContext, saved)
-                AppNotificationCenter.checkAndRecordBudgetAlert(applicationContext, db, saved.category)
+                if (!saved.isTripRecord) {
+                    AppNotificationCenter.checkAndRecordBudgetAlert(applicationContext, db, saved.category)
+                }
                 QrPromptHelper.cancelActivePrompt(applicationContext)
                 if (allowLoggedPopup || (allowInteractivePrompt && saved.needsCardSelection())) {
                     QrPromptHelper.showExpenseLoggedNotification(applicationContext, saved)
