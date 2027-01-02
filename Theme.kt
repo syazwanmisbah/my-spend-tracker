@@ -9,7 +9,9 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,8 +21,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -33,6 +43,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import java.util.Locale
+
+object AppBrand {
+    const val NAME = "KIRAKIRA"
+    const val SINCE = "SINCE 2027"
+    const val AUTHOR = "Made by Hilmans"
+    const val CREATOR_NAME = "Hilmans"
+}
 
 enum class AppThemeMode {
     SYSTEM, LIGHT, DARK
@@ -102,6 +119,7 @@ object ThemePreferences {
 object BrandPalette {
     val DeepPurple = Color(0xFF5425B8)
     val VibrantPurple = Color(0xFF773BEE)
+    val LogoIndigo = Color(0xFF2E0E70)
     val Lavender = Color(0xFFE9DFFF)
     val SoftLavenderSurface = Color(0xFFF1ECFC)
 
@@ -139,6 +157,153 @@ object BrandPalette {
     val DangerSolidDark = Color(0xFFD9384E)
     val DangerSoftLight = Color(0xFFFCE8EB)
     val DangerSoftDark = Color(0xFF3B1720)
+}
+
+/**
+ * In-app KIRAKIRA brand badge rendering the minimalist speed-trail digital wallet mark
+ * on the signature diagonal purple gradient.
+ */
+@Composable
+fun KiraKiraLogoBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    cornerRadius: Dp = 13.dp,
+    borderOnHero: Boolean = false
+) {
+    val colors = SpendTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val borderColor = when {
+        borderOnHero -> Color.White.copy(alpha = 0.24f)
+        colors.isDark -> Color.White.copy(alpha = 0.14f)
+        else -> BrandPalette.DeepPurple.copy(alpha = 0.18f)
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .border(1.dp, borderColor, shape)
+    ) {
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    BrandPalette.VibrantPurple,
+                    BrandPalette.DeepPurple,
+                    BrandPalette.LogoIndigo
+                ),
+                start = Offset(0f, this.size.height),
+                end = Offset(this.size.width, 0f)
+            )
+        )
+
+        val u = this.size.minDimension / 100f
+        val sx = 2.5f * u
+        val lavender = Color(0xFFDCC8FF)
+        val trailLavender = Color(0xFFE4D5FF)
+
+        val spinePath = Path().apply {
+            moveTo(sx + 79.0f * u, 30.2f * u)
+            cubicTo(
+                sx + 79.0f * u, 26.8f * u,
+                sx + 76.4f * u, 24.5f * u,
+                sx + 72.8f * u, 24.5f * u
+            )
+            lineTo(sx + 40.5f * u, 24.5f * u)
+            arcTo(
+                rect = Rect(sx + 36.0f * u, 24.5f * u, sx + 45.0f * u, 33.5f * u),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = -180f,
+                forceMoveTo = false
+            )
+            lineTo(sx + 74.5f * u, 33.5f * u)
+        }
+        drawPath(
+            path = spinePath,
+            color = Color.White,
+            style = Stroke(width = 3.2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        drawLine(
+            color = lavender,
+            start = Offset(sx + 41.5f * u, 29.0f * u),
+            end = Offset(sx + 74.2f * u, 29.0f * u),
+            strokeWidth = 3.1f * u,
+            cap = StrokeCap.Round
+        )
+
+        drawLine(
+            color = lavender,
+            start = Offset(sx + 83.2f * u, 38.5f * u),
+            end = Offset(sx + 83.2f * u, 47.0f * u),
+            strokeWidth = 2.8f * u,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = lavender,
+            start = Offset(sx + 83.2f * u, 64.0f * u),
+            end = Offset(sx + 83.2f * u, 71.5f * u),
+            strokeWidth = 2.8f * u,
+            cap = StrokeCap.Round
+        )
+
+        val walletPath = Path().apply {
+            moveTo(sx + 74.5f * u, 33.5f * u)
+            arcTo(
+                rect = Rect(sx + 68.5f * u, 33.5f * u, sx + 80.5f * u, 45.5f * u),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(sx + 80.5f * u, 48.5f * u)
+            lineTo(sx + 70.5f * u, 48.5f * u)
+            arcTo(
+                rect = Rect(sx + 63.5f * u, 48.5f * u, sx + 77.5f * u, 62.5f * u),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = -180f,
+                forceMoveTo = false
+            )
+            lineTo(sx + 80.5f * u, 62.5f * u)
+            lineTo(sx + 80.5f * u, 70.5f * u)
+            arcTo(
+                rect = Rect(sx + 68.5f * u, 64.5f * u, sx + 80.5f * u, 76.5f * u),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(sx + 45.2f * u, 76.5f * u)
+            arcTo(
+                rect = Rect(sx + 43.2f * u, 72.5f * u, sx + 47.2f * u, 76.5f * u),
+                startAngleDegrees = 90f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false
+            )
+            arcTo(Rect(sx + 31.0f * u, 68.1f * u, sx + 35.4f * u, 72.5f * u), 90f, 180f, false)
+            arcTo(Rect(sx + 41.25f * u, 63.85f * u, sx + 45.5f * u, 68.1f * u), 90f, -180f, false)
+            arcTo(Rect(sx + 26.0f * u, 59.45f * u, sx + 30.4f * u, 63.85f * u), 90f, 180f, false)
+            arcTo(Rect(sx + 36.25f * u, 55.20f * u, sx + 40.5f * u, 59.45f * u), 90f, -180f, false)
+            arcTo(Rect(sx + 21.0f * u, 50.80f * u, sx + 25.4f * u, 55.20f * u), 90f, 180f, false)
+            arcTo(Rect(sx + 40.75f * u, 46.55f * u, sx + 45.0f * u, 50.80f * u), 90f, -180f, false)
+            arcTo(Rect(sx + 25.0f * u, 42.15f * u, sx + 29.4f * u, 46.55f * u), 90f, 180f, false)
+            arcTo(Rect(sx + 40.75f * u, 37.90f * u, sx + 45.0f * u, 42.15f * u), 90f, -180f, false)
+            arcTo(Rect(sx + 31.0f * u, 33.50f * u, sx + 35.4f * u, 37.90f * u), 90f, 180f, false)
+            close()
+        }
+        drawPath(path = walletPath, color = Color.White)
+
+        val pillStroke = 4.2f * u
+        drawLine(trailLavender, Offset(sx + 22.5f * u, 35.70f * u), Offset(sx + 26.0f * u, 35.70f * u), pillStroke, StrokeCap.Round)
+        drawLine(trailLavender, Offset(sx + 16.5f * u, 44.35f * u), Offset(sx + 20.0f * u, 44.35f * u), pillStroke, StrokeCap.Round)
+        drawLine(trailLavender, Offset(sx + 12.0f * u, 53.00f * u), Offset(sx + 16.0f * u, 53.00f * u), pillStroke, StrokeCap.Round)
+        drawLine(trailLavender, Offset(sx + 17.5f * u, 61.65f * u), Offset(sx + 21.0f * u, 61.65f * u), pillStroke, StrokeCap.Round)
+        drawLine(trailLavender, Offset(sx + 22.5f * u, 70.30f * u), Offset(sx + 26.0f * u, 70.30f * u), pillStroke, StrokeCap.Round)
+
+        drawRoundRect(
+            color = lavender,
+            topLeft = Offset(sx + 66.2f * u, 51.0f * u),
+            size = Size(18.5f * u, 9.0f * u),
+            cornerRadius = CornerRadius(4.5f * u, 4.5f * u)
+        )
+    }
 }
 
 @Immutable
@@ -652,10 +817,6 @@ private fun resolveComposeWindow(view: View): Window? {
     return view.context.findActivityWindow()
 }
 
-/**
- * Synchronizes status and navigation bar colours and icon contrast for both Activity
- * and full-screen Compose Dialog windows.
- */
 @Composable
 fun SyncSystemBars(
     statusBarColor: Color? = null,
