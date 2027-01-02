@@ -38,14 +38,12 @@ enum class AppTab(val label: String) {
     HOME("Home"),
     TRAVEL("Travel"),
     REPORTS("Reports"),
-    NOTIFICATIONS("Alerts"),
     SETTINGS("Settings");
 
     fun icon(): ImageVector = when (this) {
         HOME -> SpendIcons.Home
         TRAVEL -> SpendIcons.Plane
         REPORTS -> SpendIcons.BarChart
-        NOTIFICATIONS -> SpendIcons.Bell
         SETTINGS -> SpendIcons.Settings
     }
 }
@@ -64,13 +62,12 @@ private fun isPostNotificationGranted(context: Context): Boolean {
 
 /**
  * Adaptive Fintech Bottom Navigation Bar:
- * Shows 4 tabs (Home, Reports, Alerts, Settings) normally, and shows the Travel tab
- * in the bottom bar only while a trip is active.
+ * Shows 3 tabs (Home, Reports, Settings) normally, and shows the Travel tab
+ * in the bottom bar only while a trip is active. Alerts live under the Home bell icon.
  */
 @Composable
 fun FintechBottomNavBar(
     selectedTab: AppTab,
-    unreadNotifications: Int,
     hasActiveTrip: Boolean,
     onSelectTab: (AppTab) -> Unit
 ) {
@@ -165,28 +162,6 @@ fun FintechBottomNavBar(
                                         .background(colors.success)
                                 )
                             }
-
-                            if (tab == AppTab.NOTIFICATIONS && unreadNotifications > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(SpendRadius.pill),
-                                    color = colors.dangerSolid,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = (-1).dp, y = (-2).dp)
-                                ) {
-                                    Text(
-                                        text = if (unreadNotifications > 9) {
-                                            "9+"
-                                        } else {
-                                            unreadNotifications.toString()
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.onDangerSolid,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
                         }
 
                         Spacer(modifier = Modifier.height(3.dp))
@@ -255,6 +230,7 @@ fun AppNavigationShell(
     var showManageCardsSheet by remember { mutableStateOf(false) }
     var showBackupRestoreDialog by remember { mutableStateOf(false) }
     var showCsvExportDialog by remember { mutableStateOf(false) }
+    var showNotificationsDialog by remember { mutableStateOf(false) }
     var listenerDialogTab by remember { mutableStateOf<ListenerTab?>(null) }
 
     var fullEditExpense by remember { mutableStateOf<Expense?>(null) }
@@ -408,7 +384,6 @@ fun AppNavigationShell(
         bottomBar = {
             FintechBottomNavBar(
                 selectedTab = selectedTab,
-                unreadNotifications = unreadNotifications,
                 hasActiveTrip = activeTrip != null,
                 onSelectTab = { tapped ->
                     if (tapped == selectedTab && tapped == AppTab.HOME) {
@@ -503,7 +478,9 @@ fun AppNavigationShell(
                             onOpenCategories = { showCategoriesDialog = true },
                             onOpenReportsTab = { selectedTab = AppTab.REPORTS },
                             onOpenBackupRestore = { showBackupRestoreDialog = true },
-                            onOpenCsvExport = { showCsvExportDialog = true }
+                            onOpenCsvExport = { showCsvExportDialog = true },
+                            unreadNotificationCount = unreadNotifications,
+                            onOpenNotifications = { showNotificationsDialog = true }
                         )
                     }
 
@@ -547,21 +524,6 @@ fun AppNavigationShell(
                         )
                     }
 
-                    AppTab.NOTIFICATIONS -> {
-                        NotificationCentreScreen(
-                            onOpenTransaction = { expenseId ->
-                                fullEditExpense = db.getExpenseById(expenseId)
-                            },
-                            onPickCardForTransaction = { expenseId ->
-                                pickingCardExpense = db.getExpenseById(expenseId)
-                            },
-                            onOpenBudgets = { selectedTab = AppTab.REPORTS },
-                            onOpenBackup = { showBackupRestoreDialog = true },
-                            onOpenListener = { listenerDialogTab = ListenerTab.OVERVIEW },
-                            onClose = null
-                        )
-                    }
-
                     AppTab.SETTINGS -> {
                         SettingsScreen(
                             db = db,
@@ -570,7 +532,7 @@ fun AppNavigationShell(
                             creditCards = creditCards,
                             resumeTick = resumeTick,
                             onOpenListener = { tabToOpen -> listenerDialogTab = tabToOpen },
-                            onOpenNotifications = { selectedTab = AppTab.NOTIFICATIONS },
+                            onOpenNotifications = { showNotificationsDialog = true },
                             onOpenBackupRestore = { showBackupRestoreDialog = true },
                             onOpenCsvExport = { showCsvExportDialog = true },
                             onOpenCategories = { showCategoriesDialog = true },
@@ -762,6 +724,21 @@ fun AppNavigationShell(
                 showMessage(msg)
             },
             onDismiss = { showManageCardsSheet = false }
+        )
+    }
+
+    if (showNotificationsDialog) {
+        NotificationCentreDialog(
+            onOpenTransaction = { expenseId ->
+                fullEditExpense = db.getExpenseById(expenseId)
+            },
+            onPickCardForTransaction = { expenseId ->
+                pickingCardExpense = db.getExpenseById(expenseId)
+            },
+            onOpenBudgets = { selectedTab = AppTab.REPORTS },
+            onOpenBackup = { showBackupRestoreDialog = true },
+            onOpenListener = { listenerDialogTab = ListenerTab.OVERVIEW },
+            onDismiss = { showNotificationsDialog = false }
         )
     }
 
