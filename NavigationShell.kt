@@ -63,7 +63,9 @@ private fun isPostNotificationGranted(context: Context): Boolean {
 }
 
 /**
- * Modern 5-Tab Fintech Bottom Navigation Bar (Home, Travel, Reports, Alerts, Settings).
+ * Adaptive Fintech Bottom Navigation Bar:
+ * Shows 4 tabs (Home, Reports, Alerts, Settings) normally, and shows the Travel tab
+ * in the bottom bar only while a trip is active.
  */
 @Composable
 fun FintechBottomNavBar(
@@ -73,6 +75,15 @@ fun FintechBottomNavBar(
     onSelectTab: (AppTab) -> Unit
 ) {
     val colors = SpendTheme.colors
+    val visibleTabs = remember(hasActiveTrip) {
+        if (hasActiveTrip) {
+            AppTab.values().toList()
+        } else {
+            AppTab.values().filter { it != AppTab.TRAVEL }
+        }
+    }
+    val pillWidth = if (visibleTabs.size <= 4) 56.dp else 48.dp
+    val rowPadding = if (visibleTabs.size <= 4) 6.dp else 4.dp
 
     Surface(
         color = colors.surfaceCard,
@@ -92,10 +103,10 @@ fun FintechBottomNavBar(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .height(66.dp)
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = rowPadding),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AppTab.values().forEach { tab ->
+                visibleTabs.forEach { tab ->
                     val selected = selectedTab == tab
                     val pillColor by animateColorAsState(
                         targetValue = if (selected) colors.accentLavender else Color.Transparent,
@@ -122,7 +133,7 @@ fun FintechBottomNavBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(48.dp)
+                                .width(pillWidth)
                                 .height(30.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -196,7 +207,7 @@ fun FintechBottomNavBar(
 }
 
 /**
- * Root Application Shell hosting the 5 Bottom Navigation tabs, persistent (+) FAB,
+ * Root Application Shell hosting the Bottom Navigation tabs, persistent (+) FAB,
  * Travel Mode & Group Split state, and shared modal workflows.
  */
 @Composable
@@ -252,6 +263,7 @@ fun AppNavigationShell(
     var quickCategorizeExpense by remember { mutableStateOf<Expense?>(null) }
     var movingTripExpense by remember { mutableStateOf<Expense?>(null) }
 
+    // Phone Back button returns from Travel (or any non-Home tab) directly to Home
     BackHandler(enabled = selectedTab != AppTab.HOME) {
         selectedTab = AppTab.HOME
     }
@@ -506,6 +518,11 @@ fun AppNavigationShell(
                             allMeSplits = meExpenseSplits,
                             allFriendExpenses = friendExpenses,
                             allTripSettlements = tripSettlements,
+                            onBackToHome = if (activeTrip == null) {
+                                { selectedTab = AppTab.HOME }
+                            } else {
+                                null
+                            },
                             onOpenAddForTrip = { targetTrip ->
                                 addTransactionDefaultTripId = targetTrip.id
                                 showAddTransaction = true
