@@ -197,6 +197,7 @@ fun CsvExportDialog(
     initialMonth: YearMonth? = YearMonth.now(),
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -204,9 +205,13 @@ fun CsvExportDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.surfaceCard
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             CsvExportScreen(
                 allTransactions = allTransactions,
@@ -243,7 +248,6 @@ fun CsvExportScreen(
         CsvExportPreferences.init(context)
     }
 
-    // Build complete list of selectable categories (DB categories + any extra category names on records)
     val allCategoryNames = remember(categories, allTransactions) {
         val ordered = mutableListOf<String>()
         categories.forEach { cat ->
@@ -330,7 +334,6 @@ fun CsvExportScreen(
         }
     }
 
-    // Filter transactions according to date range, transaction type, and selected categories
     val matchingTransactions = remember(
         allTransactions,
         datePreset,
@@ -393,12 +396,8 @@ fun CsvExportScreen(
         }
     }
 
-    val matchingExpenseCount = remember(matchingTransactions) {
-        matchingTransactions.count { !it.isIncome }
-    }
-    val matchingIncomeCount = remember(matchingTransactions) {
-        matchingTransactions.count { it.isIncome }
-    }
+    val matchingExpenseCount = remember(matchingTransactions) { matchingTransactions.count { !it.isIncome } }
+    val matchingIncomeCount = remember(matchingTransactions) { matchingTransactions.count { it.isIncome } }
     val matchingExpenseSum = remember(matchingTransactions) {
         matchingTransactions.filter { !it.isIncome }.sumOf { it.amount }
     }
@@ -415,9 +414,8 @@ fun CsvExportScreen(
     }
 
     val previewLines = remember(matchingTransactions, includeExtendedColumns, amountsHidden) {
-        val sample = matchingTransactions.take(3)
         buildCompatibleCsvContent(
-            records = sample,
+            records = matchingTransactions.take(3),
             includeExtendedColumns = includeExtendedColumns,
             maskAmountsForPreview = amountsHidden
         ).trimEnd()
@@ -474,7 +472,16 @@ fun CsvExportScreen(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White
+                )
+            }
+        }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -482,7 +489,6 @@ fun CsvExportScreen(
                 .padding(padding)
                 .statusBarsPadding()
         ) {
-            // Top App Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -550,7 +556,6 @@ fun CsvExportScreen(
                 }
             }
 
-            // Scrollable Controls + Sticky Bottom Export Bar
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -563,7 +568,6 @@ fun CsvExportScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 0. Export Confirmation / Error Banner
                 statusBanner?.let { banner ->
                     item(key = "csv_status_banner") {
                         CsvFeedbackBannerCard(
@@ -573,7 +577,6 @@ fun CsvExportScreen(
                     }
                 }
 
-                // 1. Purple Summary Hero Card
                 item(key = "csv_hero_summary") {
                     CsvSummaryHeroCard(
                         matchingCount = matchingTransactions.size,
@@ -585,7 +588,6 @@ fun CsvExportScreen(
                     )
                 }
 
-                // 2. Date Range Selection Card
                 item(key = "csv_date_range_card") {
                     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -607,10 +609,9 @@ fun CsvExportScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             CsvDatePreset.values().forEach { preset ->
-                                val selected = datePreset == preset
                                 CsvFilterPill(
                                     label = preset.label,
-                                    selected = selected,
+                                    selected = datePreset == preset,
                                     onClick = { datePreset = preset }
                                 )
                             }
@@ -639,7 +640,6 @@ fun CsvExportScreen(
                     }
                 }
 
-                // 3. Transaction Type Selection (Income, Expenses, or Both)
                 item(key = "csv_type_selection_card") {
                     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -659,6 +659,7 @@ fun CsvExportScreen(
                         Surface(
                             shape = RoundedCornerShape(SpendRadius.pill),
                             color = colors.surfaceSubtle,
+                            border = BorderStroke(1.dp, colors.cardBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -681,11 +682,7 @@ fun CsvExportScreen(
                                             text = opt.label,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                if (colors.isDark) Color(0xFF1A0942) else Color.White
-                                            } else {
-                                                colors.textSecondary
-                                            },
+                                            color = if (selected) colors.onBrandPrimary else colors.textSecondary,
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -698,7 +695,6 @@ fun CsvExportScreen(
                     }
                 }
 
-                // 4. Category Multi-Select Card
                 item(key = "csv_categories_card") {
                     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -767,7 +763,6 @@ fun CsvExportScreen(
                     }
                 }
 
-                // 5. CSV Format Compatibility & Sample Preview Card
                 item(key = "csv_format_and_preview") {
                     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -791,6 +786,7 @@ fun CsvExportScreen(
                         Surface(
                             shape = RoundedCornerShape(SpendRadius.md),
                             color = colors.surfaceSubtle,
+                            border = BorderStroke(1.dp, colors.cardBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -813,7 +809,14 @@ fun CsvExportScreen(
                                 }
                                 Switch(
                                     checked = includeExtendedColumns,
-                                    onCheckedChange = { includeExtendedColumns = it }
+                                    onCheckedChange = { includeExtendedColumns = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = colors.onBrandPrimary,
+                                        checkedTrackColor = colors.brandPrimary,
+                                        uncheckedThumbColor = colors.textSecondary,
+                                        uncheckedTrackColor = colors.surfaceCard,
+                                        uncheckedBorderColor = colors.cardBorder
+                                    )
                                 )
                             }
                         }
@@ -824,6 +827,7 @@ fun CsvExportScreen(
                             Surface(
                                 shape = RoundedCornerShape(SpendRadius.md),
                                 color = colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, colors.cardBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -891,7 +895,6 @@ fun CsvExportScreen(
                 }
             }
 
-            // Sticky Bottom Export Action Bar
             Surface(
                 color = colors.surfaceCard,
                 border = BorderStroke(1.dp, colors.cardBorder)
@@ -904,6 +907,7 @@ fun CsvExportScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val canExport = matchingTransactions.isNotEmpty()
+                    val exportBtnFg = if (canExport) colors.onBrandPrimary else colors.textSecondary.copy(alpha = 0.6f)
 
                     OutlinedButton(
                         enabled = canExport,
@@ -911,6 +915,7 @@ fun CsvExportScreen(
                             statusBanner = null
                             pendingConfirmDestination = CsvExportDestination.SHARE_SHEET
                         },
+                        border = BorderStroke(1.dp, colors.cardBorder),
                         shape = RoundedCornerShape(SpendRadius.md),
                         modifier = Modifier
                             .weight(0.85f)
@@ -930,7 +935,12 @@ fun CsvExportScreen(
                             pendingConfirmDestination = CsvExportDestination.SAVE_FILE
                         },
                         shape = RoundedCornerShape(SpendRadius.md),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brandPrimary,
+                            contentColor = colors.onBrandPrimary,
+                            disabledContainerColor = colors.surfaceSubtle,
+                            disabledContentColor = colors.textSecondary.copy(alpha = 0.6f)
+                        ),
                         modifier = Modifier
                             .weight(1.15f)
                             .height(50.dp)
@@ -938,7 +948,7 @@ fun CsvExportScreen(
                         Icon(
                             imageVector = SpendIcons.FileExport,
                             contentDescription = null,
-                            tint = if (colors.isDark) Color(0xFF1A0942) else Color.White,
+                            tint = exportBtnFg,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(7.dp))
@@ -946,7 +956,7 @@ fun CsvExportScreen(
                             text = "Export CSV (${matchingTransactions.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (colors.isDark) Color(0xFF1A0942) else Color.White,
+                            color = exportBtnFg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -956,11 +966,8 @@ fun CsvExportScreen(
         }
     }
 
-    // Pre-Export Confirmation Dialog
     pendingConfirmDestination?.let { destination ->
-        val dateStamp = remember {
-            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        }
+        val dateStamp = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
         val defaultFileName = "spend-export-$dateStamp.csv"
         val categorySummary = if (allCategoriesSelected) {
             "All categories (${allCategoryNames.size})"
@@ -970,6 +977,9 @@ fun CsvExportScreen(
 
         AlertDialog(
             onDismissRequest = { pendingConfirmDestination = null },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = {
                 Text(
                     if (destination == CsvExportDestination.SAVE_FILE) "Confirm CSV Export"
@@ -1015,7 +1025,10 @@ fun CsvExportScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
                     onClick = {
                         val targetDest = destination
                         pendingConfirmDestination = null
@@ -1061,12 +1074,8 @@ fun CsvExportScreen(
                     }
                 ) {
                     Text(
-                        text = if (destination == CsvExportDestination.SAVE_FILE) {
-                            "Choose Save Location"
-                        } else {
-                            "Share Now"
-                        },
-                        color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                        text = if (destination == CsvExportDestination.SAVE_FILE) "Choose Save Location" else "Share Now",
+                        color = colors.onBrandPrimary
                     )
                 }
             },
@@ -1229,7 +1238,7 @@ private fun CsvFeedbackBannerCard(
     Surface(
         shape = RoundedCornerShape(SpendRadius.card),
         color = container,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1292,15 +1301,12 @@ private fun CsvFilterPill(
 ) {
     val colors = SpendTheme.colors
     val bg = if (selected) colors.brandPrimary else colors.surfaceSubtle
-    val fg = if (selected) {
-        if (colors.isDark) Color(0xFF1A0942) else Color.White
-    } else {
-        colors.textPrimary
-    }
+    val fg = if (selected) colors.onBrandPrimary else colors.textPrimary
 
     Surface(
         shape = RoundedCornerShape(SpendRadius.pill),
         color = bg,
+        border = BorderStroke(1.dp, if (selected) colors.brandPrimary else colors.cardBorder),
         modifier = Modifier
             .clip(RoundedCornerShape(SpendRadius.pill))
             .clickable { onClick() }
@@ -1396,17 +1402,25 @@ private fun CsvDatePickerModal(
     onDateSelected: (LocalDate) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     val pickerState = rememberDatePickerState(
         initialSelectedDateMillis = csvLocalDateToUtcMillis(initialDate)
     )
     DatePickerDialog(
         onDismissRequest = onDismiss,
+        colors = DatePickerDefaults.colors(containerColor = colors.surfaceCard),
         confirmButton = {
-            Button(onClick = {
-                val millis = pickerState.selectedDateMillis
-                val chosen = if (millis != null) csvUtcMillisToLocalDate(millis) else initialDate
-                onDateSelected(chosen)
-            }) {
+            Button(
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
+                onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    val chosen = if (millis != null) csvUtcMillisToLocalDate(millis) else initialDate
+                    onDateSelected(chosen)
+                }
+            ) {
                 Text("Select")
             }
         },
