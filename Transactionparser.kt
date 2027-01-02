@@ -1,5 +1,7 @@
 package com.personal.spendtracker
 
+import java.util.Locale
+
 object TransactionParser {
     val allowedPackages = setOf(
         "com.maybank2u.life",
@@ -15,6 +17,31 @@ object TransactionParser {
     )
 
     private val rxOpts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+
+    private const val FOREIGN_ISO_CODES =
+        "USD|SGD|JPY|THB|IDR|EUR|GBP|AUD|CNY|RMB|HKD|TWD|KRW|VND|PHP|INR|BND|CHF|CAD|NZD|AED|SAR|QAR|TRY|ZAR|MOP|LAK|KHR|MMK|NPR|LKR|PKR|BDT|NOK|SEK|DKK|PLN|CZK|HUF"
+
+    // Matches explicit foreign currency codes/symbols before a numeric amount (e.g. "JPY 1,500", "S$ 18.50", "€15.00", "$24.90", "Rp 150.000")
+    private val foreignPrefixAmountRegex = Regex(
+        """(?:(?<![A-Za-z0-9])(?:$FOREIGN_ISO_CODES)\s*\d[\d,.]*|(?<![A-Za-z])(?:US\$|S\$|A\$|HK\$|NT\$|NZ\$|C\$|B\$|Rp\.?|Rs\.?)\s*\d[\d,.]*|[€£¥₩฿₫₱₹]\s*\d[\d,.]*|(?<![A-Za-z0-9])\$(?=\s*\d)\s*\d[\d,.]*)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Matches numeric amounts followed by an explicit foreign currency code/symbol (e.g. "1,500 JPY", "320.00 THB", "15€")
+    private val foreignSuffixAmountRegex = Regex(
+        """(?<!\S)\d[\d,.]*\s*(?:(?:$FOREIGN_ISO_CODES)(?![A-Za-z0-9])|[€£¥₩฿₫₱₹])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Extracts clean currency label for debug logging
+    private val foreignCodeTokenRegex = Regex(
+        """(?i)\b($FOREIGN_ISO_CODES)\b|(US\$|S\$|A\$|HK\$|NT\$|NZ\$|C\$|B\$|Rp|Rs)|([€£¥₩฿₫₱₹$])"""
+    )
+
+    private val refTailStripRegex = Regex(
+        """\b(?:REF|Reference|Approval|Auth|Trace| Stan)\s*[:#-]?\s*[A-Za-z0-9\-/]+""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val maeCard = Regex(
         """You(?:'ve|’ve|\s+have)\s+(?:just\s+)?spent\s+(?:RM|MYR)\s*([\d,]+(?:\.\d{1,2})?)\s+at\s+(.+?)(?:\s+with\s+your\b.*|$)""",
@@ -181,6 +208,31 @@ object TransactionParser {
     }
 
     /**
+     * Detects when a payment notification contains a foreign-currency amount (e.g. JPY, THB, SGD,
+     * USD, EUR, S$, €, £, ¥, Rp, $). Returns the detected currency token (e.g. "JPY", "S$", "$")
+     * so callers can log it in Debug Log only without saving it as RM or prompting as a blind QR.
+     *
+     * SMS messaging packages are intentionally excluded here so SMS privacy remains unchanged.
+     */
+    fun detectForeignCurrency(pkg: String, title: String, text: String): String? {
+        if (pkg == "com.google.android.apps.messaging" || pkg == "com.samsung.android.messaging") {
+            return null
+        }
+        val cleanText = text.replace("\n", " ").replace(Regex("""\s+"""), " ").trim()
+        if (cleanText.isBlank() && title.isBlank()) return null
+
+        val combined = "$title $cleanText".replace(refTailStripRegex, " ")
+
+        val matchedSnippet = foreignPrefixAmountRegex.find(combined)?.value
+            ?: foreignSuffixAmountRegex.find(combined)?.value
+            ?: return null
+
+        val tokenMatch = foreignCodeTokenRegex.find(matchedSnippet)
+        val rawToken = tokenMatch?.value?.trim().orEmpty()
+        return if (rawToken.isNotBlank()) rawToken.uppercase(Locale.US) else "FX"
+    }
+
+    /**
      * True when a Samsung Wallet notification is a QR / MAE wallet payment (even if RM/MYR is visible),
      * ensuring Samsung Wallet QR payments never count as any credit card.
      */
@@ -206,6 +258,7 @@ object TransactionParser {
         val combined = "$title $cleanText"
 
         if (anyRmAmount.containsMatchIn(combined)) return null
+        if (detectForeignCurrency(pkg, title, cleanText) != null) return null
 
         if (pkg == "com.samsung.android.spay" || pkg == "com.samsung.android.spayfw") {
             if (cleanText.isBlank() || isSpayPromo(title, cleanText)) return null
@@ -265,7 +318,6 @@ object TransactionParser {
     }
 
     private fun resolveMaeCardMethod(title: String, fullText: String): String {
-        // Extract only the "with your ..." card descriptor so shop names cannot trigger a card match
         val cardTail = Regex("""\bwith\s+your\b.*$""", rxOpts).find(fullText)?.value.orEmpty()
         val cardDescriptor = "$title $cardTail".trim()
         return when (val match = CardAccountsRegistry.classifyCardText(cardDescriptor)) {
@@ -306,6 +358,8 @@ object TransactionParser {
         if (pkg !in allowedPackages || text.isBlank()) return null
 
         val cleanText = text.replace("\n", " ").replace(Regex("""\s+"""), " ").trim()
+        if (detectForeignCurrency(pkg, title, cleanText) != null) return null
+
         val combined = "$title $cleanText"
 
         return when (pkg) {
@@ -415,7 +469,6 @@ object TransactionParser {
                     else -> "Samsung Pay (${title.ifBlank { "Card" }})"
                 }
 
-                // Never count Samsung Wallet QR or ShopeePay as any credit card, even if RM/MYR is visible
                 val autoMethod = when {
                     isShopeeWallet -> ""
                     isQrWallet -> CardAccountsRegistry.SAVINGS_QR_ACCOUNT
