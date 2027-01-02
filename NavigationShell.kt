@@ -717,7 +717,8 @@ fun AppNavigationShell(
                             db.saveMeExpenseSplit(
                                 expenseId = restored.id,
                                 splitMode = savedSplitBeforeDelete.splitMode,
-                                sharesCents = savedSplitBeforeDelete.sharesCents
+                                sharesCents = savedSplitBeforeDelete.sharesCents,
+                                percentagesBps = savedSplitBeforeDelete.percentagesBps
                             )
                         }
                     }
