@@ -58,29 +58,8 @@ private data class CategoryStats(
 }
 
 /**
- * Alias matching AppNavigationShell's CategoriesDialog invocation.
- */
-@Composable
-fun CategoriesDialog(
-    db: ExpenseDb,
-    categories: List<CategoryItem>,
-    allTransactions: List<Expense>,
-    referenceMonth: YearMonth = YearMonth.now(),
-    initialShowAllTime: Boolean = false,
-    onDismiss: () -> Unit
-) {
-    CategoriesManagementDialog(
-        db = db,
-        categories = categories,
-        allTransactions = allTransactions,
-        referenceMonth = referenceMonth,
-        initialShowAllTime = initialShowAllTime,
-        onDismiss = onDismiss
-    )
-}
-
-/**
- * Full-screen Categories Management dialog launched from Home Dashboard or Settings.
+ * Full-screen Categories Management dialog launched from Home Dashboard or Settings
+ * (delegated from `CategoriesDialog` in `Dialogs.kt`).
  */
 @Composable
 fun CategoriesManagementDialog(
@@ -121,8 +100,8 @@ fun CategoriesManagementDialog(
 
 /**
  * Modern Fintech Categories Management Screen.
- * Everyday spend totals strictly exclude trip records (`!it.isTripRecord`), while all-time usage counts
- * still check trip records so categories used on trips are never misclassified as Unused.
+ * Everyday spend totals exclude trip records (`!it.isTripRecord`), while all-time usage counts
+ * still check trip records so categories used on trips are not misclassified as Unused.
  */
 @Composable
 fun CategoriesManagementScreen(
