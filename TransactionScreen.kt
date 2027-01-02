@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -225,12 +227,16 @@ fun filterAndSortTransactions(
             true
         } else {
             val amtPlain = String.format(Locale.US, "%.2f", item.amount)
+            val fxPlain = if (item.foreignAmount > 0.0) {
+                "${item.foreignCurrency.lowercase(Locale.US)} ${String.format(Locale.US, "%.2f", item.foreignAmount)}"
+            } else ""
             item.merchant.lowercase(Locale.US).contains(q) ||
                 item.notes.lowercase(Locale.US).contains(q) ||
                 item.category.lowercase(Locale.US).contains(q) ||
                 resolvedMethod.lowercase(Locale.US).contains(q) ||
                 item.source.lowercase(Locale.US).contains(q) ||
-                amtPlain.contains(q)
+                amtPlain.contains(q) ||
+                fxPlain.contains(q)
         }
     }
 
@@ -250,11 +256,12 @@ fun filterAndSortTransactions(
     }
 }
 
-private fun sanitizeDecimalInput(raw: String): String {
+private fun sanitizeDecimalInput(raw: String, maxWholeDigits: Int = 9): String {
     val normalized = raw.replace(',', '.')
     val sb = StringBuilder()
     var hasDot = false
     var decimals = 0
+    var wholeCount = 0
     for (ch in normalized) {
         if (ch.isDigit()) {
             if (hasDot) {
@@ -262,16 +269,44 @@ private fun sanitizeDecimalInput(raw: String): String {
                     sb.append(ch)
                     decimals++
                 }
-            } else if (sb.length < 9) {
+            } else if (wholeCount < maxWholeDigits) {
                 sb.append(ch)
+                wholeCount++
             }
         } else if (ch == '.' && !hasDot) {
-            if (sb.isEmpty()) sb.append('0')
+            if (sb.isEmpty()) {
+                sb.append('0')
+                wholeCount = 1
+            }
             sb.append('.')
             hasDot = true
         }
     }
     return sb.toString()
+}
+
+private fun roundMoney2(value: Double): Double {
+    if (value.isNaN() || value.isInfinite() || value <= 0.0) return 0.0
+    return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toDouble()
+}
+
+private fun formatInitialForeignInput(amount: Double): String {
+    if (amount <= 0.0) return ""
+    val roundedInt = amount.toLong()
+    return if (kotlin.math.abs(amount - roundedInt.toDouble()) < 0.0001) {
+        roundedInt.toString()
+    } else {
+        String.format(Locale.US, "%.2f", amount)
+    }
+}
+
+private fun quickIncrementValuesForCurrency(currency: String): List<Int> {
+    return when (currency.trim().uppercase(Locale.US)) {
+        "JPY", "KRW" -> listOf(500, 1000, 2000, 5000, 10000)
+        "IDR", "VND" -> listOf(10000, 25000, 50000, 100000, 250000)
+        "THB", "TWD", "INR", "PHP" -> listOf(50, 100, 200, 500, 1000)
+        else -> listOf(5, 10, 20, 50, 100)
+    }
 }
 
 private fun localDateToUtcMillis(date: LocalDate): Long =
@@ -867,6 +902,8 @@ private fun DateFieldTile(
 
 /**
  * Modern Fintech Full-Screen Add & Edit Transaction Screen
+ * Supports Everyday vs Trip assignment, Overseas foreign-currency entry (foreign amount + rate -> RM),
+ * and direct RM correction at any time.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -874,9 +911,11 @@ fun TransactionEditorDialog(
     db: ExpenseDb,
     categories: List<CategoryItem>,
     allExpenses: List<Expense>,
+    trips: List<Trip> = emptyList(),
     existingTransaction: Expense? = null,
     defaultCategory: String = "Food",
     defaultPaymentMethod: String = CardAccountsRegistry.SAVINGS_QR_ACCOUNT,
+    defaultTripId: Long? = null,
     onRequestDelete: ((Expense) -> Unit)? = null,
     onSaved: (Expense) -> Unit,
     onDismiss: () -> Unit
@@ -885,6 +924,13 @@ fun TransactionEditorDialog(
     val colors = SpendTheme.colors
     val zone = remember { ZoneId.systemDefault() }
     val isEditing = existingTransaction != null
+
+    val availableTrips = remember(trips, LiveSync.revision) {
+        trips.ifEmpty { db.getTrips() }
+    }
+    val activeTrip = remember(availableTrips) {
+        availableTrips.firstOrNull { it.isActive }
+    }
 
     val creditCards = remember(CardAccountsRegistry.revision) {
         CardAccountsRegistry.getCards(context)
@@ -896,11 +942,104 @@ fun TransactionEditorDialog(
     var isIncome by remember(existingTransaction) {
         mutableStateOf(existingTransaction?.isIncome ?: false)
     }
-    var amountText by remember(existingTransaction) {
+
+    // Selected trip assignment (`null` = Everyday Spending)
+    var selectedTripId by remember(existingTransaction, defaultTripId, activeTrip?.id) {
+        val initial = when {
+            existingTransaction != null -> {
+                if (existingTransaction.isIncome) null else existingTransaction.tripId
+            }
+            defaultTripId != null && defaultTripId > 0L -> defaultTripId
+            else -> activeTrip?.id
+        }
+        mutableStateOf(initial)
+    }
+
+    val selectedTrip = remember(availableTrips, selectedTripId) {
+        selectedTripId?.let { id -> availableTrips.firstOrNull { it.id == id } }
+    }
+
+    val existingHasFx = existingTransaction?.hasForeignFx == true
+
+    // True when entering/editing a foreign-currency amount (Overseas trip or an existing FX record)
+    var useForeignEntry by remember(existingTransaction, selectedTrip?.id) {
+        val startForeign = when {
+            existingTransaction != null -> existingTransaction.hasForeignFx
+            selectedTrip != null && selectedTrip.isOverseas -> true
+            else -> false
+        }
+        mutableStateOf(startForeign)
+    }
+
+    var foreignCurrencyCode by remember(existingTransaction, selectedTrip?.id) {
+        val ccy = when {
+            existingTransaction != null && existingTransaction.foreignCurrency.isNotBlank() ->
+                existingTransaction.foreignCurrency
+            selectedTrip != null && selectedTrip.isOverseas -> selectedTrip.currency
+            else -> ""
+        }
+        mutableStateOf(ccy)
+    }
+
+    var foreignAmountText by remember(existingTransaction) {
+        mutableStateOf(
+            if (existingHasFx) formatInitialForeignInput(existingTransaction!!.foreignAmount) else ""
+        )
+    }
+
+    var exchangeRateText by remember(existingTransaction, selectedTrip?.id) {
+        val rateStr = when {
+            existingHasFx -> formatExchangeRateText(existingTransaction!!.exchangeRate)
+            selectedTrip != null && selectedTrip.isOverseas -> formatExchangeRateText(selectedTrip.defaultRate)
+            else -> ""
+        }
+        mutableStateOf(rateStr)
+    }
+
+    // RM amount field — auto-computed while typing foreign amount/rate unless manually overridden
+    var rmAmountText by remember(existingTransaction) {
         mutableStateOf(
             existingTransaction?.let { String.format(Locale.US, "%.2f", it.amount) } ?: ""
         )
     }
+
+    var isRmManuallyOverridden by remember(existingTransaction) {
+        val initOverridden = if (existingHasFx) {
+            val expected = roundMoney2(existingTransaction!!.foreignAmount * existingTransaction.exchangeRate)
+            kotlin.math.abs(existingTransaction.amount - expected) >= 0.01
+        } else {
+            false
+        }
+        mutableStateOf(initOverridden)
+    }
+
+    fun recomputeRmFromForeign(fxText: String, rateStr: String) {
+        val fx = fxText.toDoubleOrNull() ?: 0.0
+        val r = rateStr.toDoubleOrNull() ?: 0.0
+        rmAmountText = if (fx > 0.0 && r > 0.0) {
+            String.format(Locale.US, "%.2f", roundMoney2(fx * r))
+        } else {
+            ""
+        }
+    }
+
+    fun switchTripSelection(nextTripId: Long?) {
+        selectedTripId = nextTripId
+        val nextTrip = nextTripId?.let { id -> availableTrips.firstOrNull { it.id == id } }
+        if (nextTrip != null && nextTrip.isOverseas) {
+            if (!existingHasFx || foreignCurrencyCode.isBlank()) {
+                useForeignEntry = true
+                foreignCurrencyCode = nextTrip.currency
+                exchangeRateText = formatExchangeRateText(nextTrip.defaultRate)
+                if (!isRmManuallyOverridden && foreignAmountText.isNotBlank()) {
+                    recomputeRmFromForeign(foreignAmountText, exchangeRateText)
+                }
+            }
+        } else if (!existingHasFx) {
+            useForeignEntry = false
+        }
+    }
+
     var description by remember(existingTransaction) {
         mutableStateOf(existingTransaction?.merchant ?: "")
     }
@@ -986,8 +1125,27 @@ fun TransactionEditorDialog(
         buildPaymentMethodOptions(creditCards, selectedPaymentMethod)
     }
 
-    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
-    val canSave = parsedAmount > 0.0
+    val isForeignModeActive = !isIncome && useForeignEntry &&
+        (selectedTrip?.isOverseas == true || existingHasFx)
+    val activeFxCurrency = remember(selectedTrip, foreignCurrencyCode) {
+        when {
+            selectedTrip != null && selectedTrip.isOverseas && !existingHasFx -> selectedTrip.currency
+            foreignCurrencyCode.isNotBlank() -> foreignCurrencyCode.uppercase(Locale.US)
+            selectedTrip != null && selectedTrip.isOverseas -> selectedTrip.currency
+            else -> "USD"
+        }
+    }
+
+    val parsedForeignAmount = foreignAmountText.toDoubleOrNull() ?: 0.0
+    val parsedExchangeRate = exchangeRateText.toDoubleOrNull() ?: 0.0
+    val parsedRmAmount = rmAmountText.toDoubleOrNull() ?: 0.0
+
+    val canSave = if (isForeignModeActive) {
+        parsedForeignAmount > 0.0 && parsedExchangeRate > 0.0 && parsedRmAmount > 0.0
+    } else {
+        parsedRmAmount > 0.0
+    }
+
     val accentColor = if (isIncome) colors.success else colors.brandPrimary
     val accentOnColor = if (isIncome) colors.onSuccess else colors.onBrandPrimary
     val accentContainer = if (isIncome) colors.successContainer else colors.accentLavender
@@ -1130,105 +1288,419 @@ fun TransactionEditorDialog(
                         }
                     }
 
-                    // 2. Large Typography Amount Input Card
+                    // 1B. Travel Mode / Everyday Destination Selector (Expenses)
+                    if (!isIncome && (availableTrips.isNotEmpty() || selectedTripId != null)) {
+                        FintechSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = SpendIcons.Plane,
+                                        contentDescription = null,
+                                        tint = if (selectedTrip != null) colors.brandPrimary else colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = "Spending Ledger",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary
+                                    )
+                                }
+
+                                if (selectedTrip != null) {
+                                    Text(
+                                        text = if (selectedTrip.isOverseas) {
+                                            "Overseas (${selectedTrip.currency})"
+                                        } else {
+                                            "Local Trip (RM)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.brandPrimary
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SelectablePill(
+                                    label = "Everyday Spending",
+                                    selected = selectedTripId == null,
+                                    onClick = { switchTripSelection(null) }
+                                )
+                                availableTrips.forEach { trip ->
+                                    val pillLabel = buildString {
+                                        append(trip.name)
+                                        if (trip.isOverseas) append(" (${trip.currency})")
+                                        if (trip.isActive) append(" • Active")
+                                    }
+                                    SelectablePill(
+                                        label = pillLabel,
+                                        selected = selectedTripId == trip.id,
+                                        onClick = { switchTripSelection(trip.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Amount Input Card (Foreign Currency + RM Conversion OR Standard RM)
                     FintechSurfaceCard(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(18.dp)
                     ) {
-                        Text(
-                            text = if (isIncome) "AMOUNT RECEIVED" else "AMOUNT SPENT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
+                        val canToggleFxEntry = !isIncome && (selectedTrip?.isOverseas == true || existingHasFx)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = accentContainer
-                            ) {
-                                Text(
-                                    text = ThemePreferences.currencySymbol,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accentColor,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
+                            Text(
+                                text = when {
+                                    isIncome -> "AMOUNT RECEIVED"
+                                    isForeignModeActive -> "FOREIGN AMOUNT SPENT ($activeFxCurrency)"
+                                    else -> "AMOUNT SPENT"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
 
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (amountText.isEmpty()) {
-                                    Text(
-                                        text = "0.00",
-                                        style = MaterialTheme.typography.displayLarge,
-                                        color = colors.textSecondary.copy(alpha = 0.42f)
-                                    )
+                            if (canToggleFxEntry) {
+                                val switchCurrencyLabel = if (isForeignModeActive) {
+                                    "Enter in RM instead"
+                                } else {
+                                    "Enter in $activeFxCurrency"
                                 }
-                                BasicTextField(
-                                    value = amountText,
-                                    onValueChange = { amountText = sanitizeDecimalInput(it) },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.displayLarge.copy(
-                                        color = accentColor
-                                    ),
-                                    cursorBrush = SolidColor(accentColor),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Decimal,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(amountFocusRequester)
+                                Text(
+                                    text = switchCurrencyLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.brandSecondary,
+                                    modifier = Modifier.clickable {
+                                        val nextForeign = !useForeignEntry
+                                        useForeignEntry = nextForeign
+                                        if (nextForeign) {
+                                            if (foreignCurrencyCode.isBlank()) {
+                                                foreignCurrencyCode = selectedTrip?.currency ?: "USD"
+                                            }
+                                            if (exchangeRateText.isBlank()) {
+                                                exchangeRateText = formatExchangeRateText(
+                                                    selectedTrip?.defaultRate ?: 1.0
+                                                )
+                                            }
+                                            if (foreignAmountText.isNotBlank() && !isRmManuallyOverridden) {
+                                                recomputeRmFromForeign(foreignAmountText, exchangeRateText)
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf(5, 10, 20, 50, 100)) { addVal ->
+                        if (isForeignModeActive) {
+                            // Primary Large Foreign Amount Field
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Surface(
-                                    shape = RoundedCornerShape(SpendRadius.pill),
-                                    color = colors.surfaceSubtle,
-                                    border = BorderStroke(1.dp, colors.cardBorder),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(SpendRadius.pill))
-                                        .clickable {
-                                            val next = (amountText.toDoubleOrNull() ?: 0.0) + addVal
-                                            amountText = String.format(Locale.US, "%.2f", next)
-                                        }
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = accentContainer
                                 ) {
                                     Text(
-                                        text = "+$addVal",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.brandPrimary,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        text = activeFxCurrency,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (foreignAmountText.isEmpty()) {
+                                        Text(
+                                            text = "0",
+                                            style = MaterialTheme.typography.displayLarge,
+                                            color = colors.textSecondary.copy(alpha = 0.42f)
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = foreignAmountText,
+                                        onValueChange = { raw ->
+                                            val cleaned = sanitizeDecimalInput(raw, maxWholeDigits = 10)
+                                            foreignAmountText = cleaned
+                                            if (!isRmManuallyOverridden) {
+                                                recomputeRmFromForeign(cleaned, exchangeRateText)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.displayLarge.copy(
+                                            color = accentColor
+                                        ),
+                                        cursorBrush = SolidColor(accentColor),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(amountFocusRequester)
                                     )
                                 }
                             }
-                            if (amountText.isNotEmpty()) {
-                                item {
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            val fxIncrements = remember(activeFxCurrency) {
+                                quickIncrementValuesForCurrency(activeFxCurrency)
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(fxIncrements) { addVal ->
                                     Surface(
                                         shape = RoundedCornerShape(SpendRadius.pill),
-                                        color = colors.dangerContainer,
+                                        color = colors.surfaceSubtle,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(SpendRadius.pill))
-                                            .clickable { amountText = "" }
+                                            .clickable {
+                                                val next = (foreignAmountText.toDoubleOrNull() ?: 0.0) + addVal
+                                                foreignAmountText = formatInitialForeignInput(next)
+                                                if (!isRmManuallyOverridden) {
+                                                    recomputeRmFromForeign(foreignAmountText, exchangeRateText)
+                                                }
+                                            }
                                     ) {
                                         Text(
-                                            text = "Clear",
+                                            text = "+$addVal",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = colors.danger,
+                                            color = colors.brandPrimary,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                         )
+                                    }
+                                }
+                                if (foreignAmountText.isNotEmpty()) {
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(SpendRadius.pill),
+                                            color = colors.dangerContainer,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(SpendRadius.pill))
+                                                .clickable {
+                                                    foreignAmountText = ""
+                                                    isRmManuallyOverridden = false
+                                                    rmAmountText = ""
+                                                }
+                                        ) {
+                                            Text(
+                                                text = "Clear",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.danger,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            // Exchange Rate + Editable RM Amount Box (lets user correct exact RM later)
+                            Surface(
+                                shape = RoundedCornerShape(SpendRadius.md),
+                                color = colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isRmManuallyOverridden) {
+                                                "RM Amount (Manually Corrected)"
+                                            } else {
+                                                "Converted to RM (Editable)"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isRmManuallyOverridden) colors.brandSecondary else colors.textPrimary
+                                        )
+
+                                        if (isRmManuallyOverridden && parsedForeignAmount > 0.0 && parsedExchangeRate > 0.0) {
+                                            Text(
+                                                text = "Recalculate",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.brandPrimary,
+                                                modifier = Modifier.clickable {
+                                                    isRmManuallyOverridden = false
+                                                    recomputeRmFromForeign(foreignAmountText, exchangeRateText)
+                                                }
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = exchangeRateText,
+                                            onValueChange = { raw ->
+                                                val cleanedRate = sanitizeRateInput(raw)
+                                                exchangeRateText = cleanedRate
+                                                if (!isRmManuallyOverridden) {
+                                                    recomputeRmFromForeign(foreignAmountText, cleanedRate)
+                                                }
+                                            },
+                                            label = { Text("Rate (1 $activeFxCurrency)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(SpendRadius.sm),
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Decimal,
+                                                imeAction = ImeAction.Next
+                                            ),
+                                            modifier = Modifier.weight(0.95f)
+                                        )
+
+                                        OutlinedTextField(
+                                            value = rmAmountText,
+                                            onValueChange = { raw ->
+                                                rmAmountText = sanitizeDecimalInput(raw)
+                                                isRmManuallyOverridden = true
+                                            },
+                                            label = { Text("RM Amount") },
+                                            prefix = { Text("RM ") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(SpendRadius.sm),
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Decimal,
+                                                imeAction = ImeAction.Next
+                                            ),
+                                            modifier = Modifier.weight(1.05f)
+                                        )
+                                    }
+
+                                    Text(
+                                        text = "Stores foreign amount, currency ($activeFxCurrency), rate, and RM amount. Edit RM anytime once your card statement settles.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        } else {
+                            // Standard RM Entry Mode
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = accentContainer
+                                ) {
+                                    Text(
+                                        text = if (selectedTrip != null) "RM" else ThemePreferences.currencySymbol,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (rmAmountText.isEmpty()) {
+                                        Text(
+                                            text = "0.00",
+                                            style = MaterialTheme.typography.displayLarge,
+                                            color = colors.textSecondary.copy(alpha = 0.42f)
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = rmAmountText,
+                                        onValueChange = { rmAmountText = sanitizeDecimalInput(it) },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.displayLarge.copy(
+                                            color = accentColor
+                                        ),
+                                        cursorBrush = SolidColor(accentColor),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(amountFocusRequester)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(5, 10, 20, 50, 100)) { addVal ->
+                                    Surface(
+                                        shape = RoundedCornerShape(SpendRadius.pill),
+                                        color = colors.surfaceSubtle,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(SpendRadius.pill))
+                                            .clickable {
+                                                val next = (rmAmountText.toDoubleOrNull() ?: 0.0) + addVal
+                                                rmAmountText = String.format(Locale.US, "%.2f", next)
+                                            }
+                                    ) {
+                                        Text(
+                                            text = "+$addVal",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.brandPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                                if (rmAmountText.isNotEmpty()) {
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(SpendRadius.pill),
+                                            color = colors.dangerContainer,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(SpendRadius.pill))
+                                                .clickable { rmAmountText = "" }
+                                        ) {
+                                            Text(
+                                                text = "Clear",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.danger,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1256,8 +1728,11 @@ fun TransactionEditorDialog(
                             },
                             placeholder = {
                                 Text(
-                                    if (isIncome) "e.g. Monthly Salary, Grab Refund"
-                                    else "e.g. Nasi Kandar Pelita, Zus Coffee"
+                                    when {
+                                        isIncome -> "e.g. Monthly Salary, Grab Refund"
+                                        selectedTrip?.isOverseas == true -> "e.g. Ichiran Ramen, Suica Top-Up, Hotel"
+                                        else -> "e.g. Nasi Kandar Pelita, Zus Coffee"
+                                    }
                                 )
                             },
                             singleLine = true,
@@ -1549,6 +2024,10 @@ fun TransactionEditorDialog(
                                     if (isIncome) selectedCategory.ifBlank { "Income" } else "Manual Expense"
                                 }
                                 val rawChosenMethod = selectedPaymentMethod.trim()
+                                val finalTripId = if (isIncome) null else selectedTripId
+                                val fxAmtToSave = if (isForeignModeActive) parsedForeignAmount else 0.0
+                                val fxCcyToSave = if (isForeignModeActive) activeFxCurrency else ""
+                                val fxRateToSave = if (isForeignModeActive) parsedExchangeRate else 0.0
 
                                 if (isEditing && existingTransaction != null) {
                                     val methodToPersist = if (rawChosenMethod.equals("Pick Card", ignoreCase = true)) {
@@ -1558,21 +2037,25 @@ fun TransactionEditorDialog(
                                     }
                                     val updated = db.updateTransaction(
                                         expenseId = existingTransaction.id,
-                                        amount = parsedAmount,
+                                        amount = parsedRmAmount,
                                         merchant = cleanMerchant,
                                         category = selectedCategory,
                                         isIncome = isIncome,
                                         paymentMethod = methodToPersist,
                                         timestamp = chosenTimestamp,
-                                        notes = notes
+                                        notes = notes,
+                                        tripId = finalTripId,
+                                        foreignAmount = fxAmtToSave,
+                                        foreignCurrency = fxCcyToSave,
+                                        exchangeRate = fxRateToSave
                                     )
                                     if (updated != null) onSaved(updated)
                                     onDismiss()
                                 } else {
                                     val cleanMethod = rawChosenMethod.ifBlank { "Manual" }
                                     val saved = db.insertIfNotDuplicate(
-                                        Expense(
-                                            amount = parsedAmount,
+                                        expense = Expense(
+                                            amount = parsedRmAmount,
                                             merchant = cleanMerchant,
                                             source = "Manual ($cleanMethod)",
                                             pkg = "manual",
@@ -1580,9 +2063,14 @@ fun TransactionEditorDialog(
                                             category = selectedCategory,
                                             isIncome = isIncome,
                                             paymentMethod = cleanMethod,
-                                            notes = notes.trim()
+                                            notes = notes.trim(),
+                                            tripId = finalTripId,
+                                            foreignAmount = fxAmtToSave,
+                                            foreignCurrency = fxCcyToSave,
+                                            exchangeRate = fxRateToSave
                                         ),
-                                        bypassDedup = true
+                                        bypassDedup = true,
+                                        explicitEveryday = (finalTripId == null)
                                     )
                                     if (saved != null) {
                                         if (!saved.isIncome) {
@@ -1615,11 +2103,14 @@ fun TransactionEditorDialog(
                                 text = when {
                                     isEditing -> "Save Changes"
                                     isIncome -> "Save Income"
+                                    selectedTrip != null -> "Save to ${selectedTrip.name}"
                                     else -> "Save Expense"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = buttonFg
+                                color = buttonFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
