@@ -79,6 +79,13 @@ private data class MonitoredChannelSpec(
     val accentHex: String
 )
 
+private data class SimulatorPreviewVisual(
+    val container: Color,
+    val tint: Color,
+    val heading: String,
+    val details: String
+)
+
 private data class ParsedDebugEntry(
     val raw: String,
     val time: String,
@@ -260,6 +267,7 @@ fun AutoListenerDialog(
     onEditTransaction: ((Expense) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -267,9 +275,13 @@ fun AutoListenerDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.background
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             AutoListenerScreen(
                 db = db,
@@ -328,7 +340,6 @@ fun AutoListenerScreen(
         }
     }
 
-    // Listen to SharedPreferences updates so newly captured debug entries refresh live
     DisposableEffect(context) {
         val prefs = context.getSharedPreferences("spend_debug_prefs", Context.MODE_PRIVATE)
         val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -347,7 +358,6 @@ fun AutoListenerScreen(
         logAllApps = NotificationDebugLog.isLogAllEnabled(context)
     }
 
-    // Classify all auto-detected transactions
     val detectedRecords = remember(allTransactions) {
         allTransactions.mapNotNull { exp ->
             classifyDetectionKind(exp)?.let { kind -> exp to kind }
@@ -397,15 +407,24 @@ fun AutoListenerScreen(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White
+                )
+            }
+        }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            // Top App Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -507,7 +526,6 @@ fun AutoListenerScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. Clear Active (Green) / Inactive (Red-Grey) Status Hero Card
                 item(key = "listener_status_hero") {
                     ListenerStatusHeroCard(
                         listenerOn = listenerOn,
@@ -520,13 +538,12 @@ fun AutoListenerScreen(
                     )
                 }
 
-                // Optional Quick-Reply Popup Permission Banner (Android 13+)
                 if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
                     item(key = "popup_perm_card") {
                         Surface(
                             shape = RoundedCornerShape(SpendRadius.card),
                             color = colors.warningContainer,
-                            border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.4f)),
+                            border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -563,13 +580,17 @@ fun AutoListenerScreen(
                                 }
                                 Button(
                                     onClick = { permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.brandPrimary,
+                                        contentColor = colors.onBrandPrimary
+                                    ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = "Allow",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.onBrandPrimary
                                     )
                                 }
                             }
@@ -577,7 +598,6 @@ fun AutoListenerScreen(
                     }
                 }
 
-                // 2. Segmented Tab Bar (Monitoring | Detected | Debug Log)
                 item(key = "listener_tabs") {
                     ListenerSegmentedTabBar(
                         activeTab = activeTab,
@@ -587,7 +607,6 @@ fun AutoListenerScreen(
                     )
                 }
 
-                // 3. Tab Contents
                 when (activeTab) {
                     ListenerTab.OVERVIEW -> {
                         item(key = "pipeline_health_grid") {
@@ -661,11 +680,8 @@ fun AutoListenerScreen(
                                         Text(
                                             text = filterOpt.label,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) {
-                                                if (colors.isDark) Color(0xFF1A0942) else Color.White
-                                            } else {
-                                                colors.textPrimary
-                                            },
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) colors.onBrandPrimary else colors.textPrimary,
                                             modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                                         )
                                     }
@@ -784,11 +800,8 @@ fun AutoListenerScreen(
                                         Text(
                                             text = "${filterOpt.label} ($count)",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) {
-                                                if (colors.isDark) Color(0xFF1A0942) else Color.White
-                                            } else {
-                                                colors.textPrimary
-                                            },
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) colors.onBrandPrimary else colors.textPrimary,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                         )
                                     }
@@ -860,13 +873,19 @@ fun AutoListenerScreen(
     if (showClearLogsConfirm) {
         AlertDialog(
             onDismissRequest = { showClearLogsConfirm = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("Clear Debug Log?") },
             text = {
                 Text("Remove the recent raw notification diagnostic entries? Your saved transactions are not affected.")
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.dangerSolid,
+                        contentColor = colors.onDangerSolid
+                    ),
                     onClick = {
                         NotificationDebugLog.clear(context)
                         rawLogs = emptyList()
@@ -874,7 +893,7 @@ fun AutoListenerScreen(
                         showToast("Debug log cleared")
                     }
                 ) {
-                    Text("Clear Logs", color = Color.White)
+                    Text("Clear Logs", color = colors.onDangerSolid)
                 }
             },
             dismissButton = {
@@ -890,9 +909,6 @@ fun AutoListenerScreen(
     }
 }
 
-/**
- * Dynamic Active (Green) vs Inactive (Red & Grey) Hero Card
- */
 @Composable
 private fun ListenerStatusHeroCard(
     listenerOn: Boolean,
@@ -919,7 +935,6 @@ private fun ListenerStatusHeroCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Clear Green Active Indicator Pill
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.pill),
                     color = Color.White.copy(alpha = 0.16f)
@@ -933,7 +948,7 @@ private fun ListenerStatusHeroCard(
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF22B573))
+                                .background(Color(0xFF34D399))
                         )
                         Text(
                             text = "ACTIVE • MONITORING LIVE",
@@ -1030,7 +1045,6 @@ private fun ListenerStatusHeroCard(
             }
         }
     } else {
-        // Clear Red / Grey Inactive Status Card
         Surface(
             shape = RoundedCornerShape(SpendRadius.hero),
             color = colors.surfaceCard,
@@ -1103,6 +1117,7 @@ private fun ListenerStatusHeroCard(
                 Surface(
                     shape = RoundedCornerShape(SpendRadius.md),
                     color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -1118,7 +1133,10 @@ private fun ListenerStatusHeroCard(
                 Button(
                     onClick = onOpenListenerSettings,
                     shape = RoundedCornerShape(SpendRadius.md),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -1127,7 +1145,7 @@ private fun ListenerStatusHeroCard(
                         text = "Enable Auto-Listener",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                        color = colors.onBrandPrimary
                     )
                 }
             }
@@ -1206,11 +1224,7 @@ private fun ListenerSegmentedTabBar(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) {
-                            if (colors.isDark) Color(0xFF1A0942) else Color.White
-                        } else {
-                            colors.textSecondary
-                        },
+                        color = if (selected) colors.onBrandPrimary else colors.textSecondary,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1229,8 +1243,6 @@ private fun PipelineHealthGrid(
     onOpenListenerSettings: () -> Unit,
     onOpenAppNotifSettings: () -> Unit
 ) {
-    val colors = SpendTheme.colors
-
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1424,7 +1436,7 @@ private fun MonitoredChannelCard(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (listenerOn) colors.success else colors.textSecondary.copy(alpha = 0.45f))
+                                .background(if (listenerOn) colors.success else colors.textSecondary.copy(alpha = 0.5f))
                         )
                         Text(
                             text = if (listenerOn) "Watching" else "Paused",
@@ -1450,7 +1462,7 @@ private fun MonitoredChannelCard(
                         text = spec.packages.joinToString(", "),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
-                        color = colors.textSecondary.copy(alpha = 0.8f),
+                        color = colors.textSecondary.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -1556,7 +1568,6 @@ private fun DetectedTransactionHistoryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Detection Status Pill
                     Surface(
                         shape = RoundedCornerShape(SpendRadius.xs),
                         color = statusBg
@@ -1676,6 +1687,7 @@ private fun DebugControlsCard(
         Surface(
             shape = RoundedCornerShape(SpendRadius.md),
             color = colors.surfaceSubtle,
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1698,7 +1710,14 @@ private fun DebugControlsCard(
                 }
                 Switch(
                     checked = logAllApps,
-                    onCheckedChange = onToggleLogAll
+                    onCheckedChange = onToggleLogAll,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.onBrandPrimary,
+                        checkedTrackColor = colors.brandPrimary,
+                        uncheckedThumbColor = colors.textSecondary,
+                        uncheckedTrackColor = colors.surfaceCard,
+                        uncheckedBorderColor = colors.cardBorder
+                    )
                 )
             }
         }
@@ -1711,6 +1730,7 @@ private fun DebugControlsCard(
         ) {
             OutlinedButton(
                 onClick = onOpenSimulator,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
@@ -1726,6 +1746,7 @@ private fun DebugControlsCard(
             if (hasLogs) {
                 OutlinedButton(
                     onClick = onCopyAllLogs,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(
@@ -1739,6 +1760,7 @@ private fun DebugControlsCard(
 
                 OutlinedButton(
                     onClick = onClearLogs,
+                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
@@ -1873,6 +1895,7 @@ private fun DebugLogEntryCard(
             Surface(
                 shape = RoundedCornerShape(SpendRadius.sm),
                 color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -1960,6 +1983,10 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
                     Surface(
                         shape = RoundedCornerShape(SpendRadius.pill),
                         color = if (selected) colors.brandPrimary else colors.surfaceSubtle,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) colors.brandPrimary else colors.cardBorder
+                        ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(SpendRadius.pill))
                             .clickable { selectedPkg = pkg }
@@ -1967,11 +1994,8 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
                         Text(
                             text = shortName,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) {
-                                if (colors.isDark) Color(0xFF1A0942) else Color.White
-                            } else {
-                                colors.textPrimary
-                            },
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) colors.onBrandPrimary else colors.textPrimary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
@@ -1997,31 +2021,31 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Live Evaluation Result Card
-            val (resBg, resTint, resHeading, resDetails) = when {
-                blindProvider != null -> listOf(
-                    colors.accentLavender,
-                    colors.brandPrimary,
-                    "Triggers Blind-QR Quick-Reply ($blindProvider)",
-                    "Wallet hid the RM amount — Auto-Listener prompts you to enter RM inline."
+            val simVisual = when {
+                blindProvider != null -> SimulatorPreviewVisual(
+                    container = colors.accentLavender,
+                    tint = colors.brandPrimary,
+                    heading = "Triggers Blind-QR Quick-Reply ($blindProvider)",
+                    details = "Wallet hid the RM amount — Auto-Listener prompts you to enter RM inline."
                 )
-                parsedPreview != null -> listOf(
-                    colors.successContainer,
-                    colors.success,
-                    "Parsed: ${formatFintechMoney(parsedPreview.amount, masked = false)} • ${parsedPreview.merchant}",
-                    "Category: ${parsedPreview.category} • Channel: ${parsedPreview.source}"
+                parsedPreview != null -> SimulatorPreviewVisual(
+                    container = colors.successContainer,
+                    tint = colors.success,
+                    heading = "Parsed: ${formatFintechMoney(parsedPreview.amount, masked = false)} • ${parsedPreview.merchant}",
+                    details = "Category: ${parsedPreview.category} • Channel: ${parsedPreview.source}"
                 )
-                else -> listOf(
-                    colors.surfaceSubtle,
-                    colors.textSecondary,
-                    "Ignored / Skipped",
-                    "Does not match a completed payment rule (or filtered as promo / OTP / top-up)."
+                else -> SimulatorPreviewVisual(
+                    container = colors.surfaceSubtle,
+                    tint = colors.textSecondary,
+                    heading = "Ignored / Skipped",
+                    details = "Does not match a completed payment rule (or filtered as promo / OTP / top-up)."
                 )
             }
 
             Surface(
                 shape = RoundedCornerShape(SpendRadius.card),
-                color = resBg as Color,
+                color = simVisual.container,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -2029,13 +2053,13 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = resHeading as String,
+                        text = simVisual.heading,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = resTint as Color
+                        color = simVisual.tint
                     )
                     Text(
-                        text = resDetails as String,
+                        text = simVisual.details,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textPrimary
                     )
@@ -2045,14 +2069,17 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
             Button(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(SpendRadius.md),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
                 Text(
                     text = "Done",
-                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White,
+                    color = colors.onBrandPrimary,
                     fontWeight = FontWeight.Bold
                 )
             }
