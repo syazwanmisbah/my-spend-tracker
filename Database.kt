@@ -35,6 +35,33 @@ enum class CategorySaveResult {
     INVALID_NAME
 }
 
+enum class TripType(val label: String, val defaultCurrency: String) {
+    LOCAL("Local", "RM"),
+    OVERSEAS("Overseas", "JPY");
+
+    companion object {
+        fun fromDb(raw: String?): TripType =
+            values().firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: LOCAL
+    }
+}
+
+data class Trip(
+    val id: Long = 0,
+    val uid: String = UUID.randomUUID().toString(),
+    val name: String,
+    val type: TripType = TripType.LOCAL,
+    val startDate: Long,
+    val endDate: Long,
+    val budgetRm: Double = 0.0,
+    val currency: String = "RM",
+    val defaultRate: Double = 1.0,
+    val isActive: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val isOverseas: Boolean
+        get() = type == TripType.OVERSEAS
+}
+
 data class CreditCardAccount(
     val id: String,
     val name: String,
@@ -167,7 +194,6 @@ object CardAccountsRegistry {
             .distinctBy { it.lowercase(Locale.US) }
         if (explicit.isNotEmpty()) return explicit
 
-        // Derive non-generic identifier phrase from card name if left blank
         val strippedTokens = fallbackCardName
             .trim()
             .split(Regex("""[\s\-_/()]+"""))
@@ -448,7 +474,6 @@ object CardAccountsRegistry {
 
         if (ExplicitCardBillRegex.containsMatchIn(combinedText)) return true
 
-        // NFC card tap purchases on a physical/wallet terminal are spending, not bill repayments
         val cleanPkg = expense.pkg.removePrefix("paired:")
         val isNfcWalletTap = (cleanPkg == "com.samsung.android.spay" || cleanPkg == "com.samsung.android.spayfw") &&
             !isSavingsQrSource(expense.source) &&
@@ -461,7 +486,6 @@ object CardAccountsRegistry {
 
         if (KnownBankIssuersRegex.containsMatchIn(combinedText)) return true
 
-        // Also check distinctive issuer tokens from user-added credit cards (excluding retail cobrands like Shell/AEON)
         val customIssuerTokens = cards
             .flatMap { it.keywords + it.name.split(Regex("""[\s\-_/()]+""")) }
             .map { it.trim() }
@@ -488,8 +512,18 @@ data class Expense(
     val category: String = "Other",
     val isIncome: Boolean = false,
     val paymentMethod: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    val tripId: Long? = null,
+    val foreignAmount: Double = 0.0,
+    val foreignCurrency: String = "",
+    val exchangeRate: Double = 0.0
 ) {
+    val isTripRecord: Boolean
+        get() = tripId != null && tripId > 0L
+
+    val hasForeignFx: Boolean
+        get() = foreignAmount > 0.0 && foreignCurrency.isNotBlank() && exchangeRate > 0.0
+
     /**
      * True when this record represents a repayment of a credit card bill rather than new spending.
      */
@@ -509,7 +543,16 @@ data class Expense(
     }
 
     /**
-     * Resolves which tracked Home summary account this spending record belongs to:
+     * True only for everyday spending records (excludes trip records, income, and credit card bill repayments).
+     */
+    fun isEverydaySpendingRecord(
+        cards: List<CreditCardAccount> = CardAccountsRegistry.getCards()
+    ): Boolean {
+        return !isTripRecord && isSpendingRecord(cards)
+    }
+
+    /**
+     * Resolves which tracked summary account this spending record belongs to:
      * one of the active credit card names, "Savings (QR)", or null if excluded/unassigned.
      */
     fun resolvedTrackedAccount(
@@ -524,7 +567,6 @@ data class Expense(
     ): String? {
         val explicit = paymentMethod.trim()
         if (explicit.isNotBlank()) {
-            // Never overwrite or second-guess a non-blank payment_method
             if (explicit.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true)) {
                 return CardAccountsRegistry.SAVINGS_QR_ACCOUNT
             }
@@ -534,7 +576,6 @@ data class Expense(
             return null
         }
 
-        // Blank payment_method (older records or unresolved): infer strictly from source without guessing
         if (CardAccountsRegistry.isExcludedWalletOrUtilitySource(source)) return null
         if (CardAccountsRegistry.isSavingsQrSource(source)) {
             return CardAccountsRegistry.SAVINGS_QR_ACCOUNT
@@ -596,7 +637,7 @@ data class CategoryItem(
     val colorHex: String = ""
 )
 
-class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 5) {
+class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 6) {
 
     private val appContext: Context = context.applicationContext
 
@@ -630,7 +671,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 category TEXT NOT NULL DEFAULT 'Other',
                 is_income INTEGER NOT NULL DEFAULT 0,
                 payment_method TEXT NOT NULL DEFAULT '',
-                notes TEXT NOT NULL DEFAULT ''
+                notes TEXT NOT NULL DEFAULT '',
+                trip_id INTEGER DEFAULT NULL,
+                foreign_amount REAL NOT NULL DEFAULT 0,
+                foreign_currency TEXT NOT NULL DEFAULT '',
+                exchange_rate REAL NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -638,6 +683,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         addVersion3Tables(db)
         seedExtendedCategories(db)
         addVersion5Schema(db)
+        addVersion6Schema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -650,6 +696,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         if (oldVersion < 3) addVersion3Tables(db)
         if (oldVersion < 4) addVersion4Schema(db)
         if (oldVersion < 5) addVersion5Schema(db)
+        if (oldVersion < 6) addVersion6Schema(db)
     }
 
     private fun addVersion3Tables(db: SQLiteDatabase) {
@@ -682,6 +729,40 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         runCatching {
             db.execSQL("ALTER TABLE categories ADD COLUMN color_hex TEXT NOT NULL DEFAULT ''")
         }
+    }
+
+    private fun addVersion6Schema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                trip_type TEXT NOT NULL DEFAULT 'LOCAL',
+                start_date INTEGER NOT NULL,
+                end_date INTEGER NOT NULL,
+                budget_rm REAL NOT NULL DEFAULT 0,
+                currency TEXT NOT NULL DEFAULT 'RM',
+                default_rate REAL NOT NULL DEFAULT 1,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        runCatching {
+            db.execSQL("ALTER TABLE expenses ADD COLUMN trip_id INTEGER DEFAULT NULL")
+        }
+        runCatching {
+            db.execSQL("ALTER TABLE expenses ADD COLUMN foreign_amount REAL NOT NULL DEFAULT 0")
+        }
+        runCatching {
+            db.execSQL("ALTER TABLE expenses ADD COLUMN foreign_currency TEXT NOT NULL DEFAULT ''")
+        }
+        runCatching {
+            db.execSQL("ALTER TABLE expenses ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 0")
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_trip_id ON expenses(trip_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_trips_active ON trips(is_active)")
     }
 
     private fun seedExtendedCategories(db: SQLiteDatabase) {
@@ -732,6 +813,257 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         db.insertWithOnConflict("merchant_categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    // -------------------------------------------------------------------------
+    // Travel Mode CRUD, Single-Active-Trip Enforcement & Record Moves
+    // -------------------------------------------------------------------------
+
+    fun getTrips(): List<Trip> {
+        val list = mutableListOf<Trip>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, name, trip_type, start_date, end_date, budget_rm,
+                   currency, default_rate, is_active, created_at
+            FROM trips
+            ORDER BY is_active DESC, start_date DESC, id DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    Trip(
+                        id = c.getLong(0),
+                        uid = c.getString(1) ?: UUID.randomUUID().toString(),
+                        name = c.getString(2),
+                        type = TripType.fromDb(c.getString(3)),
+                        startDate = c.getLong(4),
+                        endDate = c.getLong(5),
+                        budgetRm = c.getDouble(6),
+                        currency = c.getString(7) ?: "RM",
+                        defaultRate = c.getDouble(8).takeIf { it > 0.0 } ?: 1.0,
+                        isActive = c.getInt(9) == 1,
+                        createdAt = c.getLong(10)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getTripById(tripId: Long): Trip? {
+        if (tripId <= 0L) return null
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, name, trip_type, start_date, end_date, budget_rm,
+                   currency, default_rate, is_active, created_at
+            FROM trips
+            WHERE id = ? LIMIT 1
+            """.trimIndent(),
+            arrayOf(tripId.toString())
+        ).use { c ->
+            if (c.moveToFirst()) {
+                return Trip(
+                    id = c.getLong(0),
+                    uid = c.getString(1) ?: UUID.randomUUID().toString(),
+                    name = c.getString(2),
+                    type = TripType.fromDb(c.getString(3)),
+                    startDate = c.getLong(4),
+                    endDate = c.getLong(5),
+                    budgetRm = c.getDouble(6),
+                    currency = c.getString(7) ?: "RM",
+                    defaultRate = c.getDouble(8).takeIf { it > 0.0 } ?: 1.0,
+                    isActive = c.getInt(9) == 1,
+                    createdAt = c.getLong(10)
+                )
+            }
+        }
+        return null
+    }
+
+    fun getActiveTrip(): Trip? {
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, name, trip_type, start_date, end_date, budget_rm,
+                   currency, default_rate, is_active, created_at
+            FROM trips
+            WHERE is_active = 1
+            ORDER BY id DESC LIMIT 1
+            """.trimIndent(),
+            null
+        ).use { c ->
+            if (c.moveToFirst()) {
+                return Trip(
+                    id = c.getLong(0),
+                    uid = c.getString(1) ?: UUID.randomUUID().toString(),
+                    name = c.getString(2),
+                    type = TripType.fromDb(c.getString(3)),
+                    startDate = c.getLong(4),
+                    endDate = c.getLong(5),
+                    budgetRm = c.getDouble(6),
+                    currency = c.getString(7) ?: "RM",
+                    defaultRate = c.getDouble(8).takeIf { it > 0.0 } ?: 1.0,
+                    isActive = c.getInt(9) == 1,
+                    createdAt = c.getLong(10)
+                )
+            }
+        }
+        return null
+    }
+
+    fun createTrip(
+        name: String,
+        type: TripType,
+        startDate: Long,
+        endDate: Long,
+        budgetRm: Double,
+        currency: String,
+        defaultRate: Double,
+        activateImmediately: Boolean = false
+    ): Trip? = synchronized(DB_LOCK) {
+        val cleanName = name.trim().replace(Regex("""\s+"""), " ")
+        if (cleanName.isBlank()) return null
+
+        val cleanCurrency = if (type == TripType.LOCAL) {
+            "RM"
+        } else {
+            currency.trim().uppercase(Locale.US).ifBlank { type.defaultCurrency }
+        }
+        val cleanRate = if (type == TripType.LOCAL) 1.0 else defaultRate.coerceAtLeast(0.000001)
+        val cleanBudget = budgetRm.coerceAtLeast(0.0)
+        val (sDate, eDate) = if (startDate <= endDate) startDate to endDate else endDate to startDate
+        val uid = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+
+        val db = writableDatabase
+        var createdId = -1L
+        db.beginTransaction()
+        try {
+            if (activateImmediately) {
+                db.execSQL("UPDATE trips SET is_active = 0")
+            }
+            val cv = ContentValues().apply {
+                put("uid", uid)
+                put("name", cleanName)
+                put("trip_type", type.name)
+                put("start_date", sDate)
+                put("end_date", eDate)
+                put("budget_rm", cleanBudget)
+                put("currency", cleanCurrency)
+                put("default_rate", cleanRate)
+                put("is_active", if (activateImmediately) 1 else 0)
+                put("created_at", now)
+            }
+            createdId = db.insert("trips", null, cv)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (createdId <= 0L) return null
+        LiveSync.notifyDbChanged()
+        return getTripById(createdId)
+    }
+
+    fun updateTrip(
+        tripId: Long,
+        name: String,
+        type: TripType,
+        startDate: Long,
+        endDate: Long,
+        budgetRm: Double,
+        currency: String,
+        defaultRate: Double
+    ): Trip? = synchronized(DB_LOCK) {
+        if (tripId <= 0L) return null
+        val cleanName = name.trim().replace(Regex("""\s+"""), " ")
+        if (cleanName.isBlank()) return null
+
+        val cleanCurrency = if (type == TripType.LOCAL) {
+            "RM"
+        } else {
+            currency.trim().uppercase(Locale.US).ifBlank { type.defaultCurrency }
+        }
+        val cleanRate = if (type == TripType.LOCAL) 1.0 else defaultRate.coerceAtLeast(0.000001)
+        val cleanBudget = budgetRm.coerceAtLeast(0.0)
+        val (sDate, eDate) = if (startDate <= endDate) startDate to endDate else endDate to startDate
+
+        val cv = ContentValues().apply {
+            put("name", cleanName)
+            put("trip_type", type.name)
+            put("start_date", sDate)
+            put("end_date", eDate)
+            put("budget_rm", cleanBudget)
+            put("currency", cleanCurrency)
+            put("default_rate", cleanRate)
+        }
+        val rows = writableDatabase.update("trips", cv, "id = ?", arrayOf(tripId.toString()))
+        if (rows <= 0) return null
+        LiveSync.notifyDbChanged()
+        return getTripById(tripId)
+    }
+
+    fun setActiveTrip(tripId: Long, active: Boolean) = synchronized(DB_LOCK) {
+        if (tripId <= 0L) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (active) {
+                db.execSQL("UPDATE trips SET is_active = 0")
+                db.execSQL("UPDATE trips SET is_active = 1 WHERE id = ?", arrayOf(tripId))
+            } else {
+                db.execSQL("UPDATE trips SET is_active = 0 WHERE id = ?", arrayOf(tripId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        LiveSync.notifyDbChanged()
+    }
+
+    fun stopAllTrips() = synchronized(DB_LOCK) {
+        writableDatabase.execSQL("UPDATE trips SET is_active = 0")
+        LiveSync.notifyDbChanged()
+    }
+
+    /**
+     * Deletes a trip without deleting its records; moves all linked records to Everyday Spending
+     * while preserving each record's RM amount and any stored foreign currency metadata.
+     */
+    fun deleteTripAndDetachRecords(tripId: Long): Int = synchronized(DB_LOCK) {
+        if (tripId <= 0L) return 0
+        val db = writableDatabase
+        var movedCount = 0
+        db.beginTransaction()
+        try {
+            val detachCv = ContentValues().apply { putNull("trip_id") }
+            movedCount = db.update("expenses", detachCv, "trip_id = ?", arrayOf(tripId.toString()))
+            db.delete("trips", "id = ?", arrayOf(tripId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        LiveSync.notifyDbChanged()
+        return movedCount
+    }
+
+    /**
+     * Moves a transaction into a trip (`tripId > 0`) or out to Everyday Spending (`tripId == null`),
+     * preserving any stored foreign currency metadata on the record.
+     */
+    fun assignExpenseTrip(expenseId: Long, tripId: Long?) = synchronized(DB_LOCK) {
+        if (expenseId <= 0L) return
+        val cv = ContentValues()
+        if (tripId != null && tripId > 0L) {
+            cv.put("trip_id", tripId)
+        } else {
+            cv.putNull("trip_id")
+        }
+        writableDatabase.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+        LiveSync.notifyDbChanged()
+    }
+
+    // -------------------------------------------------------------------------
+    // Transactions & Categories
+    // -------------------------------------------------------------------------
+
     fun updateExpense(expenseId: Long, amount: Double, merchant: String) = synchronized(DB_LOCK) {
         val cv = ContentValues().apply {
             put("amount", amount)
@@ -774,7 +1106,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         isIncome: Boolean,
         paymentMethod: String,
         timestamp: Long,
-        notes: String
+        notes: String,
+        tripId: Long? = null,
+        foreignAmount: Double = 0.0,
+        foreignCurrency: String = "",
+        exchangeRate: Double = 0.0
     ): Expense? = synchronized(DB_LOCK) {
         if (expenseId <= 0L || amount <= 0.0) return null
         val existing = getExpenseById(expenseId) ?: return null
@@ -790,6 +1126,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         val cleanMethod = paymentMethod.trim()
         val cleanNotes = notes.trim()
+        val cleanTripId = if (isIncome) null else tripId?.takeIf { it > 0L }
+
+        val hasCompleteFx = !isIncome &&
+            foreignAmount > 0.0 &&
+            foreignCurrency.trim().isNotBlank() &&
+            exchangeRate > 0.0
+        val cleanFxAmount = if (hasCompleteFx) foreignAmount else 0.0
+        val cleanFxCurrency = if (hasCompleteFx) foreignCurrency.trim().uppercase(Locale.US) else ""
+        val cleanFxRate = if (hasCompleteFx) exchangeRate else 0.0
 
         val updatedSource = if (
             existing.pkg == "manual" &&
@@ -811,6 +1156,14 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("payment_method", cleanMethod)
             put("timestamp", timestamp)
             put("notes", cleanNotes)
+            if (cleanTripId != null) {
+                put("trip_id", cleanTripId)
+            } else {
+                putNull("trip_id")
+            }
+            put("foreign_amount", cleanFxAmount)
+            put("foreign_currency", cleanFxCurrency)
+            put("exchange_rate", cleanFxRate)
         }
         db.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
         if (!isIncome) {
@@ -826,7 +1179,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         LiveSync.notifyDbChanged()
     }
 
-    /** Warning text once this month's spending reaches 80% of the category budget, otherwise null. */
+    /** Warning text once this month's everyday spending reaches 80% of the category budget, otherwise null. */
     fun budgetWarning(category: String): String? {
         val budget = getCategories().firstOrNull { it.name.equals(category, true) }?.budget ?: return null
         if (budget <= 0.0) return null
@@ -839,7 +1192,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             .filter { exp ->
                 exp.timestamp in start until end &&
                     exp.category.equals(category, ignoreCase = true) &&
-                    exp.isSpendingRecord(cards)
+                    exp.isEverydaySpendingRecord(cards)
             }
             .sumOf { it.amount }
         return when {
@@ -949,16 +1302,28 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
     }
 
-    fun insertIfNotDuplicate(expense: Expense, bypassDedup: Boolean = false): Expense? = synchronized(DB_LOCK) {
+    fun insertIfNotDuplicate(
+        expense: Expense,
+        bypassDedup: Boolean = false,
+        explicitEveryday: Boolean = false
+    ): Expense? = synchronized(DB_LOCK) {
         val db = writableDatabase
         val now = System.currentTimeMillis()
         val qrReplyEntry = isQrQuickReply(expense)
+
+        val effectiveTripId = when {
+            expense.isIncome -> null
+            explicitEveryday -> null
+            expense.tripId != null && expense.tripId > 0L -> expense.tripId
+            expense.pkg == "manual_restored" -> null
+            else -> getActiveTrip()?.id
+        }
 
         // 1. Reverse case: Bank alert saved first while user was typing into the QR popup
         if (qrReplyEntry) {
             db.rawQuery(
                 """
-                SELECT id, merchant, pkg, category FROM expenses
+                SELECT id, merchant, pkg, category, trip_id FROM expenses
                 WHERE is_income = 0
                   AND ABS(amount - ?) < 0.005
                   AND pkg NOT IN ('manual', 'manual_restored', 'spay_qr_prompt')
@@ -977,11 +1342,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     val existingMerchant = c.getString(1)
                     val existingPkg = c.getString(2)
                     val existingCat = c.getString(3)
+                    val existingHasTrip = !c.isNull(4) && c.getLong(4) > 0L
                     if (isCompatibleQrWallet(expense.source, existingPkg)) {
                         val userTypedNote = !isPlaceholderQrMerchant(expense.merchant, expense.source)
                         val existingIsGeneric = isGenericMerchant(existingMerchant)
                         val cv = ContentValues().apply {
                             put("pkg", "paired:$existingPkg")
+                            if (!existingHasTrip && effectiveTripId != null) {
+                                put("trip_id", effectiveTripId)
+                            }
                             if (userTypedNote && existingIsGeneric) {
                                 put("merchant", expense.merchant)
                                 if (existingCat.equals("Other", ignoreCase = true)) {
@@ -1006,7 +1375,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         if (!expense.isIncome && !bypassDedup && !qrReplyEntry && expense.pkg != "manual" && expense.pkg != "manual_restored") {
             db.rawQuery(
                 """
-                SELECT id, merchant, source, category FROM expenses
+                SELECT id, merchant, source, category, trip_id FROM expenses
                 WHERE is_income = 0
                   AND ABS(amount - ?) < 0.005
                   AND (pkg = 'spay_qr_prompt' OR (pkg = 'manual' AND source NOT LIKE 'Manual (%' AND source LIKE '%QR%'))
@@ -1025,9 +1394,13 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     val qrMerchant = c.getString(1)
                     val qrSource = c.getString(2)
                     val qrCategory = c.getString(3)
+                    val qrHasTrip = !c.isNull(4) && c.getLong(4) > 0L
                     if (isCompatibleQrWallet(qrSource, expense.pkg)) {
                         val cv = ContentValues().apply {
                             put("pkg", "paired:${expense.pkg}")
+                            if (!qrHasTrip && effectiveTripId != null) {
+                                put("trip_id", effectiveTripId)
+                            }
                             if (isPlaceholderQrMerchant(qrMerchant, qrSource) && expense.merchant.isNotBlank()) {
                                 put("merchant", expense.merchant)
                             }
@@ -1089,6 +1462,14 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             rememberCategory(db, expense.merchant, finalCategory)
         }
 
+        val hasCompleteFx = !expense.isIncome &&
+            expense.foreignAmount > 0.0 &&
+            expense.foreignCurrency.trim().isNotBlank() &&
+            expense.exchangeRate > 0.0
+        val cleanFxAmount = if (hasCompleteFx) expense.foreignAmount else 0.0
+        val cleanFxCurrency = if (hasCompleteFx) expense.foreignCurrency.trim().uppercase(Locale.US) else ""
+        val cleanFxRate = if (hasCompleteFx) expense.exchangeRate else 0.0
+
         val values = ContentValues().apply {
             put("amount", expense.amount)
             put("merchant", expense.merchant)
@@ -1099,11 +1480,26 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("is_income", if (expense.isIncome) 1 else 0)
             put("payment_method", expense.paymentMethod)
             put("notes", expense.notes)
+            if (effectiveTripId != null) {
+                put("trip_id", effectiveTripId)
+            } else {
+                putNull("trip_id")
+            }
+            put("foreign_amount", cleanFxAmount)
+            put("foreign_currency", cleanFxCurrency)
+            put("exchange_rate", cleanFxRate)
         }
         val rowId = db.insert("expenses", null, values)
         if (rowId > 0) {
             LiveSync.notifyDbChanged()
-            return expense.copy(id = rowId, category = finalCategory)
+            return expense.copy(
+                id = rowId,
+                category = finalCategory,
+                tripId = effectiveTripId,
+                foreignAmount = cleanFxAmount,
+                foreignCurrency = cleanFxCurrency,
+                exchangeRate = cleanFxRate
+            )
         }
         return null
     }
@@ -1124,7 +1520,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     fun getExpenseById(id: Long): Expense? {
         readableDatabase.rawQuery(
             """
-            SELECT id, amount, merchant, source, pkg, timestamp, category, is_income, payment_method, notes
+            SELECT id, amount, merchant, source, pkg, timestamp, category, is_income,
+                   payment_method, notes, trip_id, foreign_amount, foreign_currency, exchange_rate
             FROM expenses WHERE id = ? LIMIT 1
             """.trimIndent(),
             arrayOf(id.toString())
@@ -1140,7 +1537,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     category = c.getString(6),
                     isIncome = c.getInt(7) == 1,
                     paymentMethod = c.getString(8) ?: "",
-                    notes = c.getString(9) ?: ""
+                    notes = c.getString(9) ?: "",
+                    tripId = if (c.isNull(10)) null else c.getLong(10),
+                    foreignAmount = c.getDouble(11),
+                    foreignCurrency = c.getString(12) ?: "",
+                    exchangeRate = c.getDouble(13)
                 )
             }
         }
@@ -1151,8 +1552,9 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val list = mutableListOf<Expense>()
         readableDatabase.rawQuery(
             """
-            SELECT id, amount, merchant, source, pkg, timestamp, category, is_income, payment_method, notes
-            FROM expenses ORDER BY timestamp DESC
+            SELECT id, amount, merchant, source, pkg, timestamp, category, is_income,
+                   payment_method, notes, trip_id, foreign_amount, foreign_currency, exchange_rate
+            FROM expenses ORDER BY timestamp DESC, id DESC
             """.trimIndent(),
             null
         ).use { c ->
@@ -1168,7 +1570,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                         category = c.getString(6),
                         isIncome = c.getInt(7) == 1,
                         paymentMethod = c.getString(8) ?: "",
-                        notes = c.getString(9) ?: ""
+                        notes = c.getString(9) ?: "",
+                        tripId = if (c.isNull(10)) null else c.getLong(10),
+                        foreignAmount = c.getDouble(11),
+                        foreignCurrency = c.getString(12) ?: "",
+                        exchangeRate = c.getDouble(13)
                     )
                 )
             }
@@ -1364,20 +1770,46 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     fun exportBackup(): String {
+        val tripsList = getTrips()
+        val tripUidById = tripsList.associate { it.id to it.uid }
+
+        val tripsJson = JSONArray()
+        for (t in tripsList) {
+            tripsJson.put(
+                JSONObject()
+                    .put("uid", t.uid)
+                    .put("name", t.name)
+                    .put("trip_type", t.type.name)
+                    .put("start_date", t.startDate)
+                    .put("end_date", t.endDate)
+                    .put("budget_rm", t.budgetRm)
+                    .put("currency", t.currency)
+                    .put("default_rate", t.defaultRate)
+                    .put("is_active", t.isActive)
+                    .put("created_at", t.createdAt)
+            )
+        }
+
         val records = JSONArray()
         for (e in getAll()) {
-            records.put(
-                JSONObject()
-                    .put("amount", e.amount)
-                    .put("merchant", e.merchant)
-                    .put("source", e.source)
-                    .put("pkg", e.pkg)
-                    .put("timestamp", e.timestamp)
-                    .put("category", e.category)
-                    .put("is_income", e.isIncome)
-                    .put("payment_method", e.paymentMethod)
-                    .put("notes", e.notes)
-            )
+            val obj = JSONObject()
+                .put("amount", e.amount)
+                .put("merchant", e.merchant)
+                .put("source", e.source)
+                .put("pkg", e.pkg)
+                .put("timestamp", e.timestamp)
+                .put("category", e.category)
+                .put("is_income", e.isIncome)
+                .put("payment_method", e.paymentMethod)
+                .put("notes", e.notes)
+                .put("foreign_amount", e.foreignAmount)
+                .put("foreign_currency", e.foreignCurrency)
+                .put("exchange_rate", e.exchangeRate)
+            val tripUid = e.tripId?.let { tripUidById[it] }
+            if (!tripUid.isNullOrBlank()) {
+                obj.put("trip_uid", tripUid)
+            }
+            records.put(obj)
         }
         val cats = JSONArray()
         for (c in getCategories()) {
@@ -1400,6 +1832,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         return JSONObject()
             .put("merchants", shops)
             .put("credit_cards", creditCards)
+            .put("trips", tripsJson)
             .put("app", "my-spend-tracker")
             .put("version", 1)
             .put("categories", cats)
@@ -1418,6 +1851,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val budget: Double,
             val iconKey: String,
             val colorHex: String
+        )
+
+        data class BackupExpenseSpec(
+            val expense: Expense,
+            val tripUid: String
         )
 
         val catArray = root.getJSONArray("categories")
@@ -1440,19 +1878,65 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             ?.let { CardAccountsRegistry.parseCardsArray(it) }
             ?: emptyList()
 
+        val tripArray = root.optJSONArray("trips") ?: JSONArray()
+        val backupTrips = (0 until tripArray.length()).mapNotNull { i ->
+            val o = tripArray.optJSONObject(i) ?: return@mapNotNull null
+            val rawName = o.optString("name", "").trim().replace(Regex("""\s+"""), " ")
+            if (rawName.isBlank()) return@mapNotNull null
+            val parsedType = TripType.fromDb(o.optString("trip_type", "LOCAL"))
+            val sDate = o.optLong("start_date", 0L)
+            val eDate = o.optLong("end_date", sDate).let { if (it < sDate) sDate else it }
+            val rawCcy = if (parsedType == TripType.LOCAL) {
+                "RM"
+            } else {
+                o.optString("currency", parsedType.defaultCurrency)
+                    .trim()
+                    .uppercase(Locale.US)
+                    .ifBlank { parsedType.defaultCurrency }
+            }
+            val rawRate = if (parsedType == TripType.LOCAL) {
+                1.0
+            } else {
+                o.optDouble("default_rate", 1.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 1.0
+            }
+            Trip(
+                uid = o.optString("uid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                name = rawName,
+                type = parsedType,
+                startDate = sDate,
+                endDate = eDate,
+                budgetRm = o.optDouble("budget_rm", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 } ?: 0.0,
+                currency = rawCcy,
+                defaultRate = rawRate,
+                isActive = o.optBoolean("is_active", false),
+                createdAt = o.optLong("created_at", System.currentTimeMillis())
+            )
+        }
+
         val expenseArray = root.getJSONArray("expenses")
         val records = (0 until expenseArray.length()).map { i ->
             val o = expenseArray.getJSONObject(i)
-            Expense(
-                amount = o.getDouble("amount"),
-                merchant = o.getString("merchant"),
-                source = o.getString("source"),
-                pkg = o.getString("pkg"),
-                timestamp = o.getLong("timestamp"),
-                category = o.getString("category"),
-                isIncome = o.optBoolean("is_income", false),
-                paymentMethod = o.optString("payment_method", ""),
-                notes = o.optString("notes", "")
+            val fxAmt = o.optDouble("foreign_amount", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
+            val fxCcy = o.optString("foreign_currency", "").trim().uppercase(Locale.US)
+            val fxRate = o.optDouble("exchange_rate", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
+            val hasCompleteFx = fxAmt > 0.0 && fxCcy.isNotBlank() && fxRate > 0.0
+
+            BackupExpenseSpec(
+                expense = Expense(
+                    amount = o.getDouble("amount"),
+                    merchant = o.getString("merchant"),
+                    source = o.getString("source"),
+                    pkg = o.getString("pkg"),
+                    timestamp = o.getLong("timestamp"),
+                    category = o.getString("category"),
+                    isIncome = o.optBoolean("is_income", false),
+                    paymentMethod = o.optString("payment_method", ""),
+                    notes = o.optString("notes", ""),
+                    foreignAmount = if (hasCompleteFx) fxAmt else 0.0,
+                    foreignCurrency = if (hasCompleteFx) fxCcy else "",
+                    exchangeRate = if (hasCompleteFx) fxRate else 0.0
+                ),
+                tripUid = o.optString("trip_uid", "").trim()
             )
         }
 
@@ -1469,6 +1953,50 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         var skipped = 0
         db.beginTransaction()
         try {
+            val tripIdByUid = mutableMapOf<String, Long>()
+            db.rawQuery("SELECT id, uid FROM trips", null).use { c ->
+                while (c.moveToNext()) {
+                    tripIdByUid[c.getString(1)] = c.getLong(0)
+                }
+            }
+            val hasActiveLocalTrip = db.rawQuery("SELECT COUNT(*) FROM trips WHERE is_active = 1", null)
+                .use { c -> if (c.moveToFirst()) c.getInt(0) > 0 else false }
+            var assignedActiveInRestore = hasActiveLocalTrip
+
+            for (t in backupTrips) {
+                val existingId = tripIdByUid[t.uid] ?: db.rawQuery(
+                    "SELECT id FROM trips WHERE name = ? COLLATE NOCASE AND trip_type = ? AND start_date = ? LIMIT 1",
+                    arrayOf(t.name, t.type.name, t.startDate.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) c.getLong(0) else null
+                }
+
+                if (existingId != null) {
+                    tripIdByUid[t.uid] = existingId
+                } else {
+                    val shouldActivate = t.isActive && !assignedActiveInRestore
+                    if (shouldActivate) assignedActiveInRestore = true
+                    val safeUid = if (tripIdByUid.containsKey(t.uid)) UUID.randomUUID().toString() else t.uid
+                    val tCv = ContentValues().apply {
+                        put("uid", safeUid)
+                        put("name", t.name)
+                        put("trip_type", t.type.name)
+                        put("start_date", t.startDate)
+                        put("end_date", t.endDate)
+                        put("budget_rm", t.budgetRm)
+                        put("currency", t.currency)
+                        put("default_rate", t.defaultRate)
+                        put("is_active", if (shouldActivate) 1 else 0)
+                        put("created_at", t.createdAt)
+                    }
+                    val newTripId = db.insert("trips", null, tCv)
+                    if (newTripId > 0L) {
+                        tripIdByUid[t.uid] = newTripId
+                        tripIdByUid[safeUid] = newTripId
+                    }
+                }
+            }
+
             for (spec in cats) {
                 val cleanName = spec.name.trim()
                 if (cleanName.isBlank()) continue
@@ -1537,7 +2065,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
             val matchedInBackup = BooleanArray(records.size)
             for (i in records.indices) {
-                val e = records[i]
+                val e = records[i].expense
                 val exact = existingRows.firstOrNull { row ->
                     !row.consumed &&
                         row.timestamp == e.timestamp &&
@@ -1554,7 +2082,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
             for (i in records.indices) {
                 if (matchedInBackup[i]) continue
-                val e = records[i]
+                val spec = records[i]
+                val e = spec.expense
                 val editedMatch = existingRows.firstOrNull { row ->
                     !row.consumed && row.timestamp == e.timestamp && row.source == e.source
                 }
@@ -1562,6 +2091,12 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     editedMatch.consumed = true
                     skipped++
                     continue
+                }
+
+                val mappedTripId = if (!e.isIncome && spec.tripUid.isNotBlank()) {
+                    tripIdByUid[spec.tripUid]
+                } else {
+                    null
                 }
 
                 val cv = ContentValues().apply {
@@ -1574,6 +2109,14 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     put("is_income", if (e.isIncome) 1 else 0)
                     put("payment_method", e.paymentMethod)
                     put("notes", e.notes)
+                    if (mappedTripId != null) {
+                        put("trip_id", mappedTripId)
+                    } else {
+                        putNull("trip_id")
+                    }
+                    put("foreign_amount", if (!e.isIncome) e.foreignAmount else 0.0)
+                    put("foreign_currency", if (!e.isIncome) e.foreignCurrency else "")
+                    put("exchange_rate", if (!e.isIncome) e.exchangeRate else 0.0)
                 }
                 db.insertOrThrow("expenses", null, cv)
                 added++
@@ -1589,14 +2132,25 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     fun exportCsv(): String {
+        val tripsById = getTrips().associateBy { it.id }
         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val sb = StringBuilder("Date,Merchant,Category,Amount_MYR,Source\n")
+        val sb = StringBuilder(
+            "Date,Merchant,Category,Amount_MYR,Source,Trip,Trip_Type,Foreign_Amount,Foreign_Currency,Exchange_Rate\n"
+        )
         for (e in getAll()) {
             val safeMerchant = "\"${e.merchant.replace("\"", "\"\"")}\""
             val safeCat = "\"${e.category.replace("\"", "\"\"")}\""
             val safeSource = "\"${e.source.replace("\"", "\"\"")}\""
             val formattedAmt = String.format(Locale.US, "%.2f", if (e.isIncome) -e.amount else e.amount)
-            sb.append("${sdf.format(Date(e.timestamp))},$safeMerchant,$safeCat,$formattedAmt,$safeSource\n")
+            val trip = e.tripId?.let { tripsById[it] }
+            val safeTrip = "\"${(trip?.name ?: "Everyday").replace("\"", "\"\"")}\""
+            val safeTripType = "\"${(trip?.type?.label ?: "Everyday").replace("\"", "\"\"")}\""
+            val fxAmt = if (e.foreignAmount > 0.0) String.format(Locale.US, "%.2f", e.foreignAmount) else ""
+            val safeFxCcy = "\"${e.foreignCurrency.replace("\"", "\"\"")}\""
+            val fxRate = if (e.exchangeRate > 0.0) String.format(Locale.US, "%.6f", e.exchangeRate) else ""
+            sb.append(
+                "${sdf.format(Date(e.timestamp))},$safeMerchant,$safeCat,$formattedAmt,$safeSource,$safeTrip,$safeTripType,$fxAmt,$safeFxCcy,$fxRate\n"
+            )
         }
         return sb.toString()
     }
