@@ -77,7 +77,9 @@ fun HomeTabContent(
     onOpenCategories: () -> Unit,
     onOpenReportsTab: () -> Unit,
     onOpenBackupRestore: () -> Unit,
-    onOpenCsvExport: () -> Unit
+    onOpenCsvExport: () -> Unit,
+    unreadNotificationCount: Int = 0,
+    onOpenNotifications: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val colors = SpendTheme.colors
@@ -250,10 +252,12 @@ fun HomeTabContent(
                 transactionCount = filteredExpenses.size,
                 listenerOn = listenerOn,
                 amountsHidden = amountsHidden,
+                unreadNotificationCount = unreadNotificationCount,
                 onPreviousMonth = { onChangeMonthOffset((monthOffset ?: 0) - 1) },
                 onNextMonth = { onChangeMonthOffset((monthOffset ?: 0) + 1) },
                 onToggleAllTime = { onChangeMonthOffset(if (monthOffset == null) 0 else null) },
                 onToggleHideAmounts = { ThemePreferences.toggleHideAmounts(context) },
+                onOpenNotifications = onOpenNotifications,
                 onOpenListenerSettings = { onOpenListener(ListenerTab.OVERVIEW) }
             )
         }
