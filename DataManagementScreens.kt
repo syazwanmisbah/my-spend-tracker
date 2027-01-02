@@ -241,9 +241,6 @@ private fun queryUriFileMeta(context: Context, uri: Uri): Pair<String?, Long?> {
     }.getOrDefault(null to null)
 }
 
-/**
- * Validates and extracts detailed metadata from a candidate JSON backup file without modifying SQLite.
- */
 private fun inspectBackupJsonFile(
     fileName: String,
     reportedSize: Long?,
@@ -334,6 +331,7 @@ fun BackupRestoreDialog(
     onDataRestored: (added: Int, skipped: Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -341,9 +339,13 @@ fun BackupRestoreDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.background
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             BackupRestoreScreen(
                 db = db,
@@ -516,15 +518,24 @@ fun BackupRestoreScreen(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White
+                )
+            }
+        }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            // Top App Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -583,7 +594,6 @@ fun BackupRestoreScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 0. Error / Success Feedback Banner
                 statusBanner?.let { banner ->
                     item(key = "backup_status_banner") {
                         BackupFeedbackBannerCard(
@@ -593,7 +603,6 @@ fun BackupRestoreScreen(
                     }
                 }
 
-                // 1. Purple Hero Card — Last Backup Date & Backup Health
                 item(key = "backup_hero_card") {
                     BackupHeroCard(
                         lastBackupAt = lastBackupAt,
@@ -602,7 +611,6 @@ fun BackupRestoreScreen(
                     )
                 }
 
-                // 2. Unified Backup & Restore Hub Card
                 item(key = "backup_primary_actions") {
                     UnifiedBackupActionsCard(
                         snapshotSizeText = formatByteSize(currentSnapshot.sizeBytes),
@@ -620,12 +628,10 @@ fun BackupRestoreScreen(
                     )
                 }
 
-                // 3. Current Vault Snapshot Information
                 item(key = "current_vault_info") {
                     CurrentSnapshotInfoCard(snapshot = currentSnapshot)
                 }
 
-                // 4. Last Backup & Restore File Information Card
                 item(key = "last_backup_file_info") {
                     LastBackupFileDetailsCard(
                         lastBackupAt = BackupPreferences.lastBackupAt,
@@ -642,7 +648,6 @@ fun BackupRestoreScreen(
                     )
                 }
 
-                // 5. Data Safety & Merge Rules Summary
                 item(key = "backup_safety_notes") {
                     BackupSafetyGuaranteesCard()
                 }
@@ -650,15 +655,15 @@ fun BackupRestoreScreen(
         }
     }
 
-    // Backup Confirmation Dialog
     if (showCreateBackupConfirm) {
-        val dateStamp = remember {
-            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        }
+        val dateStamp = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
         val defaultFileName = "spend-backup-$dateStamp.json"
 
         AlertDialog(
             onDismissRequest = { showCreateBackupConfirm = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("Create JSON Backup?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -693,7 +698,10 @@ fun BackupRestoreScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
                     onClick = {
                         showCreateBackupConfirm = false
                         pendingExportSnapshot = currentSnapshot
@@ -701,10 +709,7 @@ fun BackupRestoreScreen(
                         backupCreateLauncher.launch(defaultFileName)
                     }
                 ) {
-                    Text(
-                        text = "Choose Save Location",
-                        color = if (colors.isDark) Color(0xFF1A0942) else Color.White
-                    )
+                    Text("Choose Save Location", color = colors.onBrandPrimary)
                 }
             },
             dismissButton = {
@@ -715,7 +720,6 @@ fun BackupRestoreScreen(
         )
     }
 
-    // Restore Confirmation Dialog (with Inspected Backup File Information)
     pendingRestoreFile?.let { fileInfo ->
         val dateSpanText = remember(fileInfo.earliestTimestamp, fileInfo.latestTimestamp) {
             val fmt = SimpleDateFormat("dd MMM yyyy", Locale.US)
@@ -728,6 +732,9 @@ fun BackupRestoreScreen(
 
         AlertDialog(
             onDismissRequest = { pendingRestoreFile = null },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = { Text("Confirm Restore & Merge") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -764,10 +771,11 @@ fun BackupRestoreScreen(
                     Surface(
                         shape = RoundedCornerShape(SpendRadius.sm),
                         color = colors.accentLavender,
+                        border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.3f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Safe Merge: Existing transactions, category settings, and credit cards are never deleted or overwritten. Duplicate records are skipped automatically.",
+                            text = "Safe Merge: Existing transactions, category settings, and credit cards remain intact. Duplicate records are skipped automatically.",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.brandPrimary,
                             modifier = Modifier.padding(10.dp)
@@ -777,7 +785,10 @@ fun BackupRestoreScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
                     onClick = {
                         val target = fileInfo
                         pendingRestoreFile = null
@@ -808,10 +819,7 @@ fun BackupRestoreScreen(
                         }
                     }
                 ) {
-                    Text(
-                        text = "Restore & Merge",
-                        color = if (colors.isDark) Color(0xFF1A0942) else Color.White
-                    )
+                    Text("Restore & Merge", color = colors.onBrandPrimary)
                 }
             },
             dismissButton = {
@@ -836,7 +844,7 @@ private fun BackupFeedbackBannerCard(
     Surface(
         shape = RoundedCornerShape(SpendRadius.card),
         color = containerColor,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -851,12 +859,7 @@ private fun BackupFeedbackBannerCard(
                     .background(accentColor.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
             }
 
             Column(
@@ -901,7 +904,7 @@ private fun BackupHeroCard(
 
     val (badgeLabel, dotColor) = when {
         lastBackupAt <= 0L -> "NO BACKUP RECORDED" to Color(0xFFFBBF24)
-        daysSinceBackup <= 7L -> "BACKUP UP TO DATE" to Color(0xFF22B573)
+        daysSinceBackup <= 7L -> "BACKUP UP TO DATE" to Color(0xFF34D399)
         else -> "BACKUP RECOMMENDED" to Color(0xFFF59E0B)
     }
 
@@ -986,9 +989,6 @@ private fun BackupHeroCard(
     }
 }
 
-/**
- * Single unified card housing both Create Backup and Restore Backup actions.
- */
 @Composable
 private fun UnifiedBackupActionsCard(
     snapshotSizeText: String,
@@ -999,7 +999,6 @@ private fun UnifiedBackupActionsCard(
     val colors = SpendTheme.colors
 
     FintechSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-        // 1. Create Backup Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1044,13 +1043,17 @@ private fun UnifiedBackupActionsCard(
             Button(
                 onClick = onCreateBackupClick,
                 shape = RoundedCornerShape(SpendRadius.sm),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = "Backup",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBrandPrimary
                 )
             }
         }
@@ -1064,7 +1067,6 @@ private fun UnifiedBackupActionsCard(
         )
         Spacer(modifier = Modifier.height(12.dp))
 
-        // 2. Restore & Merge Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1113,7 +1115,8 @@ private fun UnifiedBackupActionsCard(
             ) {
                 Text(
                     text = "Restore",
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
@@ -1130,7 +1133,7 @@ private fun CurrentSnapshotInfoCard(snapshot: VaultSnapshotInfo) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Current Device Vault",
                     style = MaterialTheme.typography.titleMedium,
@@ -1144,9 +1147,12 @@ private fun CurrentSnapshotInfoCard(snapshot: VaultSnapshotInfo) {
                 )
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             Surface(
                 shape = RoundedCornerShape(SpendRadius.pill),
-                color = colors.surfaceSubtle
+                color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.cardBorder)
             ) {
                 Text(
                     text = formatByteSize(snapshot.sizeBytes),
@@ -1211,6 +1217,7 @@ private fun SnapshotMetricPill(
     Surface(
         shape = RoundedCornerShape(SpendRadius.md),
         color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.cardBorder),
         modifier = modifier
     ) {
         Row(
@@ -1225,12 +1232,7 @@ private fun SnapshotMetricPill(
                     .background(colors.accentLavender),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = colors.brandPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(icon, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
             }
             Column {
                 Text(
@@ -1286,6 +1288,7 @@ private fun LastBackupFileDetailsCard(
             Surface(
                 shape = RoundedCornerShape(SpendRadius.md),
                 color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -1299,6 +1302,7 @@ private fun LastBackupFileDetailsCard(
             Surface(
                 shape = RoundedCornerShape(SpendRadius.md),
                 color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1323,6 +1327,7 @@ private fun LastBackupFileDetailsCard(
             Surface(
                 shape = RoundedCornerShape(SpendRadius.md),
                 color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1359,11 +1364,11 @@ private fun BackupSafetyGuaranteesCard() {
             )
             SafetyBulletRow(
                 title = "Non-Destructive Merge",
-                body = "Restoring a file never deletes or overwrites existing records. Restoring the same file twice skips duplicates cleanly."
+                body = "Restoring a file preserves existing records without overwriting them. Restoring the same file again skips matching duplicates cleanly."
             )
             SafetyBulletRow(
                 title = "Atomic Validation",
-                body = "Files are validated in full before any database transaction begins. Invalid files leave your data untouched."
+                body = "Files are validated before any database transaction begins so malformed files leave your stored data unchanged."
             )
         }
     }
@@ -1384,12 +1389,7 @@ private fun SafetyBulletRow(title: String, body: String) {
                 .background(colors.accentLavender),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = SpendIcons.Check,
-                contentDescription = null,
-                tint = colors.brandPrimary,
-                modifier = Modifier.size(11.dp)
-            )
+            Icon(SpendIcons.Check, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(11.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
