@@ -21,22 +21,24 @@ object TransactionParser {
     private const val FOREIGN_ISO_CODES =
         "USD|SGD|JPY|THB|IDR|EUR|GBP|AUD|CNY|RMB|HKD|TWD|KRW|VND|PHP|INR|BND|CHF|CAD|NZD|AED|SAR|QAR|TRY|ZAR|MOP|LAK|KHR|MMK|NPR|LKR|PKR|BDT|NOK|SEK|DKK|PLN|CZK|HUF"
 
-    // Matches explicit foreign currency codes/symbols before a numeric amount (e.g. "JPY 1,500", "S$ 18.50", "€15.00", "$24.90", "Rp 150.000")
+    // Case-sensitive: 3-letter ISO codes must be capital letters (e.g. "JPY 1,500", "THB 200", "SEK 125.00").
+    // Currency symbols and explicit prefixes like "S$ 18.50", "Rp 150.000", "€15.00", "$24.90" are also matched.
     private val foreignPrefixAmountRegex = Regex(
-        """(?:(?<![A-Za-z0-9])(?:$FOREIGN_ISO_CODES)\s*\d[\d,.]*|(?<![A-Za-z])(?:US\$|S\$|A\$|HK\$|NT\$|NZ\$|C\$|B\$|Rp\.?|Rs\.?)\s*\d[\d,.]*|[€£¥₩฿₫₱₹]\s*\d[\d,.]*|(?<![A-Za-z0-9])\$(?=\s*\d)\s*\d[\d,.]*)""",
-        RegexOption.IGNORE_CASE
+        """(?:(?<![A-Za-z0-9])(?:$FOREIGN_ISO_CODES)\s*\d+(?:,\d{3})*(?:\.\d+)?|(?<![A-Za-z])(?:US\$|S\$|A\$|HK\$|NT\$|NZ\$|C\$|B\$|Rp\.?|RP\.?|Rs\.?|RS\.?)\s*\d[\d,.]*|[€£¥₩฿₫₱₹]\s*\d[\d,.]*|(?<![A-Za-z0-9])\$(?=\s*\d)\s*\d[\d,.]*)"""
     )
 
-    // Matches numeric amounts followed by an explicit foreign currency code/symbol (e.g. "1,500 JPY", "320.00 THB", "15€")
+    // Case-sensitive: numeric amounts followed by an uppercase ISO code or currency symbol (e.g. "1,500 JPY", "320.00 THB", "15€")
     private val foreignSuffixAmountRegex = Regex(
-        """(?<!\S)\d[\d,.]*\s*(?:(?:$FOREIGN_ISO_CODES)(?![A-Za-z0-9])|[€£¥₩฿₫₱₹])""",
-        RegexOption.IGNORE_CASE
+        """(?<!\S)\d[\d,.]*\s*(?:(?:$FOREIGN_ISO_CODES)(?![A-Za-z0-9])|[€£¥₩฿₫₱₹])"""
     )
 
-    // Extracts clean currency label for debug logging
+    // Case-sensitive token extractor for debug logging
     private val foreignCodeTokenRegex = Regex(
-        """(?i)\b($FOREIGN_ISO_CODES)\b|(US\$|S\$|A\$|HK\$|NT\$|NZ\$|C\$|B\$|Rp|Rs)|([€£¥₩฿₫₱₹$])"""
+        """\b($FOREIGN_ISO_CODES)\b|(US\$|S\$|A\$|HK\$|NT\$|NZ\$|C\$|B\$|Rp|RP|Rs|RS)|([€£¥₩฿₫₱₹$])"""
     )
+
+    // Matches Malaysian section numbers ("Seksyen 7" -> "SEK 7") when written as SEK + whole integer
+    private val malaysianSekWholeNumberRegex = Regex("""^SEK\s*\d+$""")
 
     private val refTailStripRegex = Regex(
         """\b(?:REF|Reference|Approval|Auth|Trace| Stan)\s*[:#-]?\s*[A-Za-z0-9\-/]+""",
@@ -209,10 +211,13 @@ object TransactionParser {
 
     /**
      * Detects when a payment notification contains a foreign-currency amount (e.g. JPY, THB, SGD,
-     * USD, EUR, S$, €, £, ¥, Rp, $). Returns the detected currency token (e.g. "JPY", "S$", "$")
-     * so callers can log it in Debug Log only without saving it as RM or prompting as a blind QR.
+     * USD, EUR, SEK, S$, €, £, ¥, Rp, $).
      *
-     * SMS messaging packages are intentionally excluded here so SMS privacy remains unchanged.
+     * Rules:
+     * - 3-letter ISO currency codes match ONLY when written in capital letters (so "Try 1 more time" is ignored).
+     * - "SEK" followed by a whole number in a notification that also has an RM/MYR amount is treated as a
+     *   Malaysian section number (e.g. "99 SPEEDMART SEK 7"), not Swedish krona.
+     * - SMS messaging packages are intentionally excluded here so SMS privacy remains unchanged.
      */
     fun detectForeignCurrency(pkg: String, title: String, text: String): String? {
         if (pkg == "com.google.android.apps.messaging" || pkg == "com.samsung.android.messaging") {
@@ -222,14 +227,24 @@ object TransactionParser {
         if (cleanText.isBlank() && title.isBlank()) return null
 
         val combined = "$title $cleanText".replace(refTailStripRegex, " ")
+        val hasRmOrMyr = anyRmAmount.containsMatchIn(combined)
 
-        val matchedSnippet = foreignPrefixAmountRegex.find(combined)?.value
-            ?: foreignSuffixAmountRegex.find(combined)?.value
-            ?: return null
+        val candidates = sequenceOf(
+            foreignPrefixAmountRegex.findAll(combined),
+            foreignSuffixAmountRegex.findAll(combined)
+        ).flatten()
 
-        val tokenMatch = foreignCodeTokenRegex.find(matchedSnippet)
-        val rawToken = tokenMatch?.value?.trim().orEmpty()
-        return if (rawToken.isNotBlank()) rawToken.uppercase(Locale.US) else "FX"
+        for (match in candidates) {
+            val snippet = match.value.trim()
+            if (hasRmOrMyr && malaysianSekWholeNumberRegex.matches(snippet)) {
+                continue
+            }
+            val tokenMatch = foreignCodeTokenRegex.find(snippet)
+            val rawToken = tokenMatch?.value?.trim().orEmpty()
+            return if (rawToken.isNotBlank()) rawToken.uppercase(Locale.US) else "FX"
+        }
+
+        return null
     }
 
     /**
