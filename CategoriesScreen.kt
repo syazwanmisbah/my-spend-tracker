@@ -2,6 +2,7 @@ package com.personal.spendtracker
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,7 +57,7 @@ private data class CategoryStats(
 }
 
 /**
- * Full-screen Categories Management dialog launched from Home Dashboard Quick Actions.
+ * Full-screen Categories Management dialog launched from Home Dashboard or Settings.
  */
 @Composable
 fun CategoriesManagementDialog(
@@ -67,6 +68,7 @@ fun CategoriesManagementDialog(
     initialShowAllTime: Boolean = false,
     onDismiss: () -> Unit
 ) {
+    val colors = SpendTheme.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -74,9 +76,13 @@ fun CategoriesManagementDialog(
             decorFitsSystemWindows = true
         )
     ) {
+        SyncSystemBars(
+            statusBarColor = colors.background,
+            navigationBarColor = colors.background
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = SpendTheme.colors.background
+            color = colors.background
         ) {
             CategoriesManagementScreen(
                 db = db,
@@ -132,7 +138,6 @@ fun CategoriesManagementScreen(
         referenceMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))
     }
 
-    // Compute per-category spending totals & all-time usage status
     val categoryStatsList = remember(categories, allTransactions, spendScope, referenceMonth) {
         val allTimeCounts = allTransactions
             .groupBy { it.category.trim().lowercase(Locale.US) }
@@ -191,13 +196,22 @@ fun CategoriesManagementScreen(
 
     Scaffold(
         containerColor = colors.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(SpendRadius.md),
+                    containerColor = if (colors.isDark) Color(0xFF2A2145) else BrandPalette.LightTextPrimary,
+                    contentColor = Color.White
+                )
+            }
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { showCreateSheet = true },
                 shape = RoundedCornerShape(18.dp),
                 containerColor = colors.brandPrimary,
-                contentColor = if (colors.isDark) Color(0xFF1A0942) else Color.White,
+                contentColor = colors.onBrandPrimary,
                 icon = {
                     Icon(
                         imageVector = SpendIcons.Plus,
@@ -220,8 +234,8 @@ fun CategoriesManagementScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            // Top App Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -299,7 +313,6 @@ fun CategoriesManagementScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Purple Hero Overview Card
                 item(key = "categories_hero") {
                     CategoriesHeroSummaryCard(
                         totalSpend = totalDisplayedSpend,
@@ -313,7 +326,6 @@ fun CategoriesManagementScreen(
                     )
                 }
 
-                // 2. Usage Filter Tabs + Batch Delete Unused Banner
                 item(key = "categories_filter_bar") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
@@ -347,11 +359,7 @@ fun CategoriesManagementScreen(
                                             text = "${tab.label} ($count)",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                if (colors.isDark) Color(0xFF1A0942) else Color.White
-                                            } else {
-                                                colors.textSecondary
-                                            },
+                                            color = if (selected) colors.onBrandPrimary else colors.textSecondary,
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp)
                                         )
@@ -418,7 +426,6 @@ fun CategoriesManagementScreen(
                     }
                 }
 
-                // 3. Category List or Empty Tab State
                 if (visibleCategories.isEmpty()) {
                     item(key = "empty_categories_tab") {
                         FintechSurfaceCard(
@@ -490,7 +497,6 @@ fun CategoriesManagementScreen(
         }
     }
 
-    // Create Custom Category Bottom Sheet
     if (showCreateSheet) {
         CategoryEditorSheet(
             db = db,
@@ -504,7 +510,6 @@ fun CategoriesManagementScreen(
         )
     }
 
-    // Edit Category Bottom Sheet (Name, Icon, Colour, Pin, or Delete)
     editingCategory?.let { targetStats ->
         CategoryEditorSheet(
             db = db,
@@ -521,10 +526,12 @@ fun CategoriesManagementScreen(
         )
     }
 
-    // Single Category Delete Confirmation
     pendingDeleteSingle?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteSingle = null },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = {
                 Text(
                     if (target.isUnused) "Delete Unused Category?"
@@ -542,7 +549,10 @@ fun CategoriesManagementScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.dangerSolid,
+                        contentColor = colors.onDangerSolid
+                    ),
                     onClick = {
                         val name = target.item.name
                         if (target.isUnused) {
@@ -556,7 +566,7 @@ fun CategoriesManagementScreen(
                 ) {
                     Text(
                         text = if (target.isUnused) "Delete" else "Move to Other & Delete",
-                        color = Color.White
+                        color = colors.onDangerSolid
                     )
                 }
             },
@@ -568,13 +578,15 @@ fun CategoriesManagementScreen(
         )
     }
 
-    // Batch Unused Categories Cleanup Confirmation
     if (showBatchDeleteUnusedConfirm && unusedStats.isNotEmpty()) {
         val namesPreview = remember(unusedStats) {
             unusedStats.joinToString(", ") { it.item.name }
         }
         AlertDialog(
             onDismissRequest = { showBatchDeleteUnusedConfirm = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
             title = {
                 Text("Delete ${unusedStats.size} Unused ${if (unusedStats.size == 1) "Category" else "Categories"}?")
             },
@@ -585,7 +597,10 @@ fun CategoriesManagementScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.dangerSolid,
+                        contentColor = colors.onDangerSolid
+                    ),
                     onClick = {
                         val count = db.deleteUnusedCategories(unusedStats.map { it.item.name })
                         showBatchDeleteUnusedConfirm = false
@@ -595,7 +610,7 @@ fun CategoriesManagementScreen(
                         showToast("Removed $count unused ${if (count == 1) "category" else "categories"}")
                     }
                 ) {
-                    Text("Delete Unused", color = Color.White)
+                    Text("Delete Unused", color = colors.onDangerSolid)
                 }
             },
             dismissButton = {
@@ -769,7 +784,6 @@ private fun CategoryManagementCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Colourful Category Icon Badge
                 Box(
                     modifier = Modifier
                         .size(46.dp)
@@ -785,7 +799,6 @@ private fun CategoryManagementCard(
                     )
                 }
 
-                // Category Name, Status Pills & Tx Count
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -821,7 +834,8 @@ private fun CategoryManagementCard(
                         if (stats.isUnused) {
                             Surface(
                                 shape = RoundedCornerShape(SpendRadius.xs),
-                                color = colors.surfaceSubtle
+                                color = colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, colors.cardBorder)
                             ) {
                                 Text(
                                     text = "Unused",
@@ -854,7 +868,6 @@ private fun CategoryManagementCard(
                     )
                 }
 
-                // Right-Aligned Total Spending & Quick Actions
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = formatFintechMoney(stats.displayedExpenseSpend, masked = amountsHidden),
@@ -874,7 +887,7 @@ private fun CategoryManagementCard(
                             Icon(
                                 imageVector = SpendIcons.Star,
                                 contentDescription = if (cat.pinned) "Unpin category" else "Pin category",
-                                tint = if (cat.pinned) colors.brandSecondary else colors.textSecondary.copy(alpha = 0.55f),
+                                tint = if (cat.pinned) colors.brandSecondary else colors.textSecondary.copy(alpha = 0.6f),
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -914,7 +927,7 @@ private fun CategoryManagementCard(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(RoundedCornerShape(SpendRadius.pill))
-                        .background(colors.divider)
+                        .background(colors.progressTrack)
                 ) {
                     Box(
                         modifier = Modifier
@@ -1023,7 +1036,6 @@ private fun CategoryEditorSheet(
                 }
             }
 
-            // Live Category Badge & Chip Preview Card
             Surface(
                 shape = RoundedCornerShape(SpendRadius.card),
                 color = colors.surfaceSubtle,
@@ -1088,7 +1100,6 @@ private fun CategoryEditorSheet(
                 }
             }
 
-            // Category Name Field
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Category Name",
@@ -1124,7 +1135,6 @@ private fun CategoryEditorSheet(
                 }
             }
 
-            // 12 Colour Swatches Picker
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Category Colour",
@@ -1143,6 +1153,11 @@ private fun CategoryEditorSheet(
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(swatchColor)
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) colors.textPrimary else colors.cardBorder,
+                                    shape = CircleShape
+                                )
                                 .clickable { selectedColorHex = preset.hex },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1151,7 +1166,7 @@ private fun CategoryEditorSheet(
                                     modifier = Modifier
                                         .size(22.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.24f)),
+                                        .background(Color.Black.copy(alpha = 0.34f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -1167,7 +1182,6 @@ private fun CategoryEditorSheet(
                 }
             }
 
-            // 18 Category Icons Picker
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Category Icon",
@@ -1206,10 +1220,10 @@ private fun CategoryEditorSheet(
                 }
             }
 
-            // Notification Quick-Action Pin Switch
             Surface(
                 shape = RoundedCornerShape(SpendRadius.md),
                 color = colors.surfaceSubtle,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1232,12 +1246,18 @@ private fun CategoryEditorSheet(
                     }
                     Switch(
                         checked = pinned,
-                        onCheckedChange = { pinned = it }
+                        onCheckedChange = { pinned = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onBrandPrimary,
+                            checkedTrackColor = colors.brandPrimary,
+                            uncheckedThumbColor = colors.textSecondary,
+                            uncheckedTrackColor = colors.surfaceCard,
+                            uncheckedBorderColor = colors.cardBorder
+                        )
                     )
                 }
             }
 
-            // Save Button
             Button(
                 onClick = {
                     val result = if (isEditing && existing != null) {
@@ -1270,7 +1290,10 @@ private fun CategoryEditorSheet(
                     }
                 },
                 shape = RoundedCornerShape(SpendRadius.md),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
@@ -1278,7 +1301,7 @@ private fun CategoryEditorSheet(
                 Icon(
                     imageVector = SpendIcons.Check,
                     contentDescription = null,
-                    tint = if (colors.isDark) Color(0xFF1A0942) else Color.White,
+                    tint = colors.onBrandPrimary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1286,7 +1309,7 @@ private fun CategoryEditorSheet(
                     text = if (isEditing) "Save Changes" else "Create Category",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (colors.isDark) Color(0xFF1A0942) else Color.White
+                    color = colors.onBrandPrimary
                 )
             }
 
