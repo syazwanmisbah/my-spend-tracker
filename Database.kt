@@ -637,7 +637,7 @@ data class CategoryItem(
     val colorHex: String = ""
 )
 
-class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 7) {
+class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 8) {
 
     private val appContext: Context = context.applicationContext
 
@@ -685,6 +685,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         addVersion5Schema(db)
         addVersion6Schema(db)
         addVersion7Schema(db)
+        addVersion8Schema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -699,6 +700,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         if (oldVersion < 5) addVersion5Schema(db)
         if (oldVersion < 6) addVersion6Schema(db)
         if (oldVersion < 7) addVersion7Schema(db)
+        if (oldVersion < 8) addVersion8Schema(db)
     }
 
     private fun addVersion3Tables(db: SQLiteDatabase) {
@@ -826,6 +828,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_trip_settlements_trip_id ON trip_settlements(trip_id)")
     }
 
+    private fun addVersion8Schema(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL("ALTER TABLE trip_expense_splits ADD COLUMN percentages_json TEXT NOT NULL DEFAULT ''")
+        }
+        runCatching {
+            db.execSQL("ALTER TABLE trip_friend_expenses ADD COLUMN percentages_json TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
     private fun seedExtendedCategories(db: SQLiteDatabase) {
         for (name in listOf("Entertainment", "Healthcare")) {
             val cv = ContentValues().apply {
@@ -872,6 +883,35 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("category", category)
         }
         db.insertWithOnConflict("merchant_categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun loadOrderedParticipantsLocked(db: SQLiteDatabase, tripId: Long): List<TripParticipant> {
+        if (tripId <= 0L) {
+            return listOf(TripParticipant(TripSplitEngine.ME_UID, TripSplitEngine.ME_NAME, isMe = true))
+        }
+        val members = mutableListOf<TripMember>()
+        db.rawQuery(
+            """
+            SELECT id, uid, trip_id, name, created_at
+            FROM trip_members
+            WHERE trip_id = ?
+            ORDER BY LOWER(name) ASC, id ASC
+            """.trimIndent(),
+            arrayOf(tripId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                members.add(
+                    TripMember(
+                        id = c.getLong(0),
+                        uid = c.getString(1),
+                        tripId = c.getLong(2),
+                        name = c.getString(3),
+                        createdAt = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return TripSplitEngine.buildParticipants(members)
     }
 
     // -------------------------------------------------------------------------
@@ -1252,13 +1292,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
         val friendExpenses = getTripFriendExpenses(tripId)
         val paidFriendCount = friendExpenses.count { it.paidByMemberUid == cleanUid }
-        val sharedInFriendCount = friendExpenses.count { (it.sharesCents[cleanUid] ?: 0L) > 0L }
+        val sharedInFriendCount = friendExpenses.count {
+            (it.sharesCents[cleanUid] ?: 0L) > 0L || (it.percentagesBps[cleanUid] ?: 0) > 0
+        }
 
         val meTripExpenses = getAll().filter { it.tripId == tripId && !it.isIncome }
         val meSplits = getTripExpenseSplitsForTrip(tripId)
         val sharedInMeCount = meTripExpenses.count { exp ->
             val split = meSplits[exp.id] ?: return@count false
-            (split.sharesCents[cleanUid] ?: 0L) > 0L
+            (split.sharesCents[cleanUid] ?: 0L) > 0L || (split.percentagesBps[cleanUid] ?: 0) > 0
         }
 
         val settlements = getTripSettlements(tripId)
@@ -1308,18 +1350,20 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     fun getAllTripExpenseSplits(): Map<Long, TripExpenseSplit> {
         val map = mutableMapOf<Long, TripExpenseSplit>()
         readableDatabase.rawQuery(
-            "SELECT expense_id, split_mode, shares_json FROM trip_expense_splits",
+            "SELECT expense_id, split_mode, shares_json, percentages_json FROM trip_expense_splits",
             null
         ).use { c ->
             while (c.moveToNext()) {
                 val expId = c.getLong(0)
                 val mode = SplitMode.fromDb(c.getString(1))
                 val shares = TripSplitEngine.parseSharesJson(c.getString(2))
-                if (shares.isNotEmpty()) {
+                val percentages = TripSplitEngine.parsePercentagesJson(c.getString(3))
+                if (shares.isNotEmpty() || percentages.isNotEmpty()) {
                     map[expId] = TripExpenseSplit(
                         expenseId = expId,
                         splitMode = mode,
-                        sharesCents = shares
+                        sharesCents = shares,
+                        percentagesBps = percentages
                     )
                 }
             }
@@ -1332,7 +1376,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val map = mutableMapOf<Long, TripExpenseSplit>()
         readableDatabase.rawQuery(
             """
-            SELECT s.expense_id, s.split_mode, s.shares_json
+            SELECT s.expense_id, s.split_mode, s.shares_json, s.percentages_json
             FROM trip_expense_splits s
             INNER JOIN expenses e ON e.id = s.expense_id
             WHERE e.trip_id = ?
@@ -1343,11 +1387,13 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 val expId = c.getLong(0)
                 val mode = SplitMode.fromDb(c.getString(1))
                 val shares = TripSplitEngine.parseSharesJson(c.getString(2))
-                if (shares.isNotEmpty()) {
+                val percentages = TripSplitEngine.parsePercentagesJson(c.getString(3))
+                if (shares.isNotEmpty() || percentages.isNotEmpty()) {
                     map[expId] = TripExpenseSplit(
                         expenseId = expId,
                         splitMode = mode,
-                        sharesCents = shares
+                        sharesCents = shares,
+                        percentagesBps = percentages
                     )
                 }
             }
@@ -1357,34 +1403,56 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
     /**
      * Saves or clears the split override on a "Me"-paid expense.
-     * If `sharesCents` is 100% Me-only (or empty), removes the override row so the record
-     * returns to the clean default ("Paid by Me, for Me only").
+     * If `sharesCents` (or `percentagesBps` in Percentage mode) is 100% Me-only or empty,
+     * removes the override row so the record returns to the clean default ("Paid by Me, for Me only").
      */
     fun saveMeExpenseSplit(
         expenseId: Long,
         splitMode: SplitMode,
-        sharesCents: Map<String, Long>
+        sharesCents: Map<String, Long>,
+        percentagesBps: Map<String, Int> = emptyMap()
     ) = synchronized(DB_LOCK) {
         if (expenseId <= 0L) return
         val existing = getExpenseById(expenseId) ?: return
+        val tripId = existing.tripId ?: return
         if (!existing.isTripRecord || existing.isIncome) return
 
-        val totalCents = TripSplitEngine.rmToCents(existing.amount)
-        val cleanShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
-
         val db = writableDatabase
-        if (cleanShares.isEmpty() || TripSplitEngine.isMeOnlyShareMap(cleanShares, totalCents)) {
+        val totalCents = TripSplitEngine.rmToCents(existing.amount)
+        val orderedParticipants = loadOrderedParticipantsLocked(db, tripId)
+
+        val cleanBps = if (splitMode == SplitMode.PERCENTAGE) {
+            percentagesBps.filter { it.key.isNotBlank() && it.value > 0 }
+        } else {
+            emptyMap()
+        }
+        val usePercentages = splitMode == SplitMode.PERCENTAGE && cleanBps.isNotEmpty()
+
+        val cleanShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
+        val isMeOnly = if (usePercentages) {
+            cleanBps.size == 1 && cleanBps.containsKey(TripSplitEngine.ME_UID)
+        } else {
+            cleanShares.isEmpty() || TripSplitEngine.isMeOnlyShareMap(cleanShares, totalCents)
+        }
+
+        if (isMeOnly) {
             db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
         } else {
-            val normalized = if (cleanShares.values.sum() == totalCents) {
-                cleanShares
-            } else {
-                TripSplitEngine.rescaleSharesToTotalCents(cleanShares, splitMode, totalCents)
+            val normalized = when {
+                usePercentages ->
+                    TripSplitEngine.computeSharesFromPercentagesBps(totalCents, cleanBps, orderedParticipants)
+                cleanShares.values.sum() == totalCents -> cleanShares
+                else ->
+                    TripSplitEngine.rescaleSharesToTotalCents(cleanShares, splitMode, totalCents, orderedParticipants)
             }
             val cv = ContentValues().apply {
                 put("expense_id", expenseId)
                 put("split_mode", splitMode.name)
                 put("shares_json", TripSplitEngine.serializeSharesJson(normalized))
+                put(
+                    "percentages_json",
+                    if (usePercentages) TripSplitEngine.serializePercentagesJson(cleanBps) else ""
+                )
             }
             db.insertWithOnConflict("trip_expense_splits", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -1402,7 +1470,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         readableDatabase.rawQuery(
             """
             SELECT id, uid, trip_id, paid_by_member_uid, description, category, amount_cents,
-                   foreign_amount, foreign_currency, exchange_rate, split_mode, shares_json, timestamp, notes
+                   foreign_amount, foreign_currency, exchange_rate, split_mode, shares_json,
+                   timestamp, notes, percentages_json
             FROM trip_friend_expenses
             ORDER BY timestamp DESC, id DESC
             """.trimIndent(),
@@ -1421,7 +1490,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         readableDatabase.rawQuery(
             """
             SELECT id, uid, trip_id, paid_by_member_uid, description, category, amount_cents,
-                   foreign_amount, foreign_currency, exchange_rate, split_mode, shares_json, timestamp, notes
+                   foreign_amount, foreign_currency, exchange_rate, split_mode, shares_json,
+                   timestamp, notes, percentages_json
             FROM trip_friend_expenses
             WHERE trip_id = ?
             ORDER BY timestamp DESC, id DESC
@@ -1450,7 +1520,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             splitMode = SplitMode.fromDb(c.getString(10)),
             sharesCents = TripSplitEngine.parseSharesJson(c.getString(11)),
             timestamp = c.getLong(12),
-            notes = c.getString(13) ?: ""
+            notes = c.getString(13) ?: "",
+            percentagesBps = TripSplitEngine.parsePercentagesJson(c.getString(14))
         )
     }
 
@@ -1467,7 +1538,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         splitMode: SplitMode,
         sharesCents: Map<String, Long>,
         timestamp: Long,
-        notes: String = ""
+        notes: String = "",
+        percentagesBps: Map<String, Int> = emptyMap()
     ): TripFriendExpense? = synchronized(DB_LOCK) {
         val cleanPayer = paidByMemberUid.trim()
         if (tripId <= 0L || amountCents <= 0L || cleanPayer.isBlank() || cleanPayer == TripSplitEngine.ME_UID) {
@@ -1475,6 +1547,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
 
         val db = writableDatabase
+        val orderedParticipants = loadOrderedParticipantsLocked(db, tripId)
         val cleanDesc = description.trim().ifBlank { "Group Expense" }
         val canonicalCat = ensureCategorySaved(db, category)
         val cleanNotes = notes.trim()
@@ -1484,11 +1557,21 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val cleanFxCcy = if (hasCompleteFx) foreignCurrency.trim().uppercase(Locale.US) else ""
         val cleanFxRate = if (hasCompleteFx) exchangeRate else 0.0
 
+        val cleanBps = if (splitMode == SplitMode.PERCENTAGE) {
+            percentagesBps.filter { it.key.isNotBlank() && it.value > 0 }
+        } else {
+            emptyMap()
+        }
+        val usePercentages = splitMode == SplitMode.PERCENTAGE && cleanBps.isNotEmpty()
+
         val validShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
         val normalizedShares = when {
+            usePercentages ->
+                TripSplitEngine.computeSharesFromPercentagesBps(amountCents, cleanBps, orderedParticipants)
             validShares.isEmpty() -> mapOf(cleanPayer to amountCents)
             validShares.values.sum() == amountCents -> validShares
-            else -> TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, amountCents)
+            else ->
+                TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, amountCents, orderedParticipants)
         }
 
         val cv = ContentValues().apply {
@@ -1502,6 +1585,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("exchange_rate", cleanFxRate)
             put("split_mode", splitMode.name)
             put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+            put(
+                "percentages_json",
+                if (usePercentages) TripSplitEngine.serializePercentagesJson(cleanBps) else ""
+            )
             put("timestamp", timestamp)
             put("notes", cleanNotes)
         }
@@ -1534,7 +1621,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         expenseId: Long,
         paidByMemberUid: String,
         splitMode: SplitMode,
-        sharesCents: Map<String, Long>
+        sharesCents: Map<String, Long>,
+        percentagesBps: Map<String, Int> = emptyMap()
     ): TripFriendExpense? = synchronized(DB_LOCK) {
         val cleanPayer = paidByMemberUid.trim()
         if (expenseId <= 0L || cleanPayer.isBlank() || cleanPayer == TripSplitEngine.ME_UID) return null
@@ -1543,14 +1631,26 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val totalCents = TripSplitEngine.rmToCents(existing.amount)
         if (totalCents <= 0L) return null
 
+        val db = writableDatabase
+        val orderedParticipants = loadOrderedParticipantsLocked(db, tripId)
+
+        val cleanBps = if (splitMode == SplitMode.PERCENTAGE) {
+            percentagesBps.filter { it.key.isNotBlank() && it.value > 0 }
+        } else {
+            emptyMap()
+        }
+        val usePercentages = splitMode == SplitMode.PERCENTAGE && cleanBps.isNotEmpty()
+
         val validShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
         val normalizedShares = when {
+            usePercentages ->
+                TripSplitEngine.computeSharesFromPercentagesBps(totalCents, cleanBps, orderedParticipants)
             validShares.isEmpty() -> mapOf(cleanPayer to totalCents)
             validShares.values.sum() == totalCents -> validShares
-            else -> TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, totalCents)
+            else ->
+                TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, totalCents, orderedParticipants)
         }
 
-        val db = writableDatabase
         val uid = "fexp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         var newFriendExpId = -1L
         db.beginTransaction()
@@ -1567,6 +1667,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 put("exchange_rate", existing.exchangeRate)
                 put("split_mode", splitMode.name)
                 put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+                put(
+                    "percentages_json",
+                    if (usePercentages) TripSplitEngine.serializePercentagesJson(cleanBps) else ""
+                )
                 put("timestamp", existing.timestamp)
                 put("notes", existing.notes)
             }
@@ -1592,23 +1696,42 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         friendExpenseId: Long,
         paymentMethod: String,
         splitMode: SplitMode,
-        sharesCents: Map<String, Long>
+        sharesCents: Map<String, Long>,
+        percentagesBps: Map<String, Int> = emptyMap()
     ): Expense? = synchronized(DB_LOCK) {
         if (friendExpenseId <= 0L) return null
         val fExp = getAllTripFriendExpenses().firstOrNull { it.id == friendExpenseId } ?: return null
         val totalCents = fExp.amountCents
         if (totalCents <= 0L) return null
 
+        val db = writableDatabase
+        val orderedParticipants = loadOrderedParticipantsLocked(db, fExp.tripId)
         val cleanMethod = paymentMethod.trim().ifBlank { "Manual" }
         val amountRm = TripSplitEngine.centsToRm(totalCents)
+
+        val cleanBps = if (splitMode == SplitMode.PERCENTAGE) {
+            percentagesBps.filter { it.key.isNotBlank() && it.value > 0 }
+        } else {
+            emptyMap()
+        }
+        val usePercentages = splitMode == SplitMode.PERCENTAGE && cleanBps.isNotEmpty()
+
         val validShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
         val normalizedShares = when {
+            usePercentages ->
+                TripSplitEngine.computeSharesFromPercentagesBps(totalCents, cleanBps, orderedParticipants)
             validShares.isEmpty() -> mapOf(TripSplitEngine.ME_UID to totalCents)
             validShares.values.sum() == totalCents -> validShares
-            else -> TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, totalCents)
+            else ->
+                TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, totalCents, orderedParticipants)
         }
 
-        val db = writableDatabase
+        val isMeOnly = if (usePercentages) {
+            cleanBps.size == 1 && cleanBps.containsKey(TripSplitEngine.ME_UID)
+        } else {
+            TripSplitEngine.isMeOnlyShareMap(normalizedShares, totalCents)
+        }
+
         var createdExpId = -1L
         db.beginTransaction()
         try {
@@ -1630,11 +1753,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             }
             createdExpId = db.insert("expenses", null, expCv)
             if (createdExpId > 0L) {
-                if (!TripSplitEngine.isMeOnlyShareMap(normalizedShares, totalCents)) {
+                if (!isMeOnly) {
                     val splitCv = ContentValues().apply {
                         put("expense_id", createdExpId)
                         put("split_mode", splitMode.name)
                         put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+                        put(
+                            "percentages_json",
+                            if (usePercentages) TripSplitEngine.serializePercentagesJson(cleanBps) else ""
+                        )
                     }
                     db.insertWithOnConflict("trip_expense_splits", null, splitCv, SQLiteDatabase.CONFLICT_REPLACE)
                 }
@@ -1771,23 +1898,52 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
     private fun rescaleExistingSplitLocked(db: SQLiteDatabase, expenseId: Long, newAmountRm: Double) {
         val existingSplit = db.rawQuery(
-            "SELECT split_mode, shares_json FROM trip_expense_splits WHERE expense_id = ? LIMIT 1",
+            """
+            SELECT s.split_mode, s.shares_json, s.percentages_json, e.trip_id
+            FROM trip_expense_splits s
+            INNER JOIN expenses e ON e.id = s.expense_id
+            WHERE s.expense_id = ?
+            LIMIT 1
+            """.trimIndent(),
             arrayOf(expenseId.toString())
         ).use { c ->
             if (c.moveToFirst()) {
-                SplitMode.fromDb(c.getString(0)) to TripSplitEngine.parseSharesJson(c.getString(1))
+                val mode = SplitMode.fromDb(c.getString(0))
+                val shares = TripSplitEngine.parseSharesJson(c.getString(1))
+                val percentages = TripSplitEngine.parsePercentagesJson(c.getString(2))
+                val tripId = if (c.isNull(3)) -1L else c.getLong(3)
+                Triple(mode, shares to percentages, tripId)
             } else null
         } ?: return
 
-        val (mode, oldShares) = existingSplit
+        val (mode, maps, tripId) = existingSplit
+        val (oldShares, oldPercentages) = maps
         val newTotalCents = TripSplitEngine.rmToCents(newAmountRm)
-        val rescaled = TripSplitEngine.rescaleSharesToTotalCents(oldShares, mode, newTotalCents)
-        if (TripSplitEngine.isMeOnlyShareMap(rescaled, newTotalCents)) {
+        val orderedParticipants = loadOrderedParticipantsLocked(db, tripId)
+
+        val usePercentages = mode == SplitMode.PERCENTAGE && oldPercentages.isNotEmpty()
+        val rescaled = if (usePercentages) {
+            TripSplitEngine.computeSharesFromPercentagesBps(newTotalCents, oldPercentages, orderedParticipants)
+        } else {
+            TripSplitEngine.rescaleSharesToTotalCents(oldShares, mode, newTotalCents, orderedParticipants)
+        }
+
+        val isMeOnly = if (usePercentages) {
+            oldPercentages.size == 1 && oldPercentages.containsKey(TripSplitEngine.ME_UID)
+        } else {
+            TripSplitEngine.isMeOnlyShareMap(rescaled, newTotalCents)
+        }
+
+        if (isMeOnly) {
             db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
         } else {
             val cv = ContentValues().apply {
                 put("split_mode", mode.name)
                 put("shares_json", TripSplitEngine.serializeSharesJson(rescaled))
+                put(
+                    "percentages_json",
+                    if (usePercentages) TripSplitEngine.serializePercentagesJson(oldPercentages) else ""
+                )
             }
             db.update("trip_expense_splits", cv, "expense_id = ?", arrayOf(expenseId.toString()))
         }
@@ -2570,12 +2726,16 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             if (!tripUid.isNullOrBlank()) {
                 obj.put("trip_uid", tripUid)
                 meSplitsByExpenseId[e.id]?.let { split ->
-                    obj.put(
-                        "expense_split",
-                        JSONObject()
-                            .put("split_mode", split.splitMode.name)
-                            .put("shares", JSONObject(TripSplitEngine.serializeSharesJson(split.sharesCents)))
-                    )
+                    val splitJson = JSONObject()
+                        .put("split_mode", split.splitMode.name)
+                        .put("shares", JSONObject(TripSplitEngine.serializeSharesJson(split.sharesCents)))
+                    if (split.percentagesBps.isNotEmpty()) {
+                        splitJson.put(
+                            "percentages",
+                            JSONObject(TripSplitEngine.serializePercentagesJson(split.percentagesBps))
+                        )
+                    }
+                    obj.put("expense_split", splitJson)
                 }
             }
             records.put(obj)
@@ -2584,22 +2744,27 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val friendExpensesJson = JSONArray()
         for (fe in getAllTripFriendExpenses()) {
             val tripUid = tripUidById[fe.tripId] ?: continue
-            friendExpensesJson.put(
-                JSONObject()
-                    .put("uid", fe.uid)
-                    .put("trip_uid", tripUid)
-                    .put("paid_by_member_uid", fe.paidByMemberUid)
-                    .put("description", fe.description)
-                    .put("category", fe.category)
-                    .put("amount_cents", fe.amountCents)
-                    .put("foreign_amount", fe.foreignAmount)
-                    .put("foreign_currency", fe.foreignCurrency)
-                    .put("exchange_rate", fe.exchangeRate)
-                    .put("split_mode", fe.splitMode.name)
-                    .put("shares", JSONObject(TripSplitEngine.serializeSharesJson(fe.sharesCents)))
-                    .put("timestamp", fe.timestamp)
-                    .put("notes", fe.notes)
-            )
+            val feJson = JSONObject()
+                .put("uid", fe.uid)
+                .put("trip_uid", tripUid)
+                .put("paid_by_member_uid", fe.paidByMemberUid)
+                .put("description", fe.description)
+                .put("category", fe.category)
+                .put("amount_cents", fe.amountCents)
+                .put("foreign_amount", fe.foreignAmount)
+                .put("foreign_currency", fe.foreignCurrency)
+                .put("exchange_rate", fe.exchangeRate)
+                .put("split_mode", fe.splitMode.name)
+                .put("shares", JSONObject(TripSplitEngine.serializeSharesJson(fe.sharesCents)))
+                .put("timestamp", fe.timestamp)
+                .put("notes", fe.notes)
+            if (fe.percentagesBps.isNotEmpty()) {
+                feJson.put(
+                    "percentages",
+                    JSONObject(TripSplitEngine.serializePercentagesJson(fe.percentagesBps))
+                )
+            }
+            friendExpensesJson.put(feJson)
         }
 
         val settlementsJson = JSONArray()
@@ -2663,7 +2828,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
         data class BackupSplitSpec(
             val splitMode: SplitMode,
-            val sharesCents: Map<String, Long>
+            val sharesCents: Map<String, Long>,
+            val percentagesBps: Map<String, Int>
         )
 
         data class BackupExpenseSpec(
@@ -2691,6 +2857,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val exchangeRate: Double,
             val splitMode: SplitMode,
             val sharesCents: Map<String, Long>,
+            val percentagesBps: Map<String, Int>,
             val timestamp: Long,
             val notes: String
         )
@@ -2793,8 +2960,13 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 val mode = SplitMode.fromDb(splitObj.optString("split_mode", "EQUAL"))
                 val sharesRaw = splitObj.optJSONObject("shares")?.toString()
                     ?: splitObj.optString("shares_json", "")
+                val pctRaw = splitObj.optJSONObject("percentages")?.toString()
+                    ?: splitObj.optString("percentages_json", "")
                 val shares = TripSplitEngine.parseSharesJson(sharesRaw)
-                if (shares.isNotEmpty()) BackupSplitSpec(mode, shares) else null
+                val pctBps = TripSplitEngine.parsePercentagesJson(pctRaw)
+                if (shares.isNotEmpty() || pctBps.isNotEmpty()) {
+                    BackupSplitSpec(mode, shares, pctBps)
+                } else null
             } else null
 
             BackupExpenseSpec(
@@ -2829,6 +3001,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             }
             val sharesRaw = o.optJSONObject("shares")?.toString()
                 ?: o.optString("shares_json", "")
+            val pctRaw = o.optJSONObject("percentages")?.toString()
+                ?: o.optString("percentages_json", "")
             val fxAmt = o.optDouble("foreign_amount", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
             val fxCcy = o.optString("foreign_currency", "").trim().uppercase(Locale.US)
             val fxRate = o.optDouble("exchange_rate", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
@@ -2846,6 +3020,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 exchangeRate = if (hasCompleteFx) fxRate else 0.0,
                 splitMode = SplitMode.fromDb(o.optString("split_mode", "EQUAL")),
                 sharesCents = TripSplitEngine.parseSharesJson(sharesRaw),
+                percentagesBps = TripSplitEngine.parsePercentagesJson(pctRaw),
                 timestamp = o.optLong("timestamp", System.currentTimeMillis()),
                 notes = o.optString("notes", "")
             )
@@ -2980,6 +3155,16 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 return out
             }
 
+            fun remapPercentagesMap(raw: Map<String, Int>): Map<String, Int> {
+                val out = LinkedHashMap<String, Int>()
+                for ((uid, bps) in raw) {
+                    if (bps <= 0) continue
+                    val targetUid = memberUidMap[uid] ?: uid
+                    out[targetUid] = (out[targetUid] ?: 0) + bps
+                }
+                return out
+            }
+
             // 3. Merge categories
             for (spec in cats) {
                 val cleanName = spec.name.trim()
@@ -3051,7 +3236,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 }
             }
 
-            fun insertSplitIfMissing(expenseId: Long, amountRm: Double, splitSpec: BackupSplitSpec?) {
+            fun insertSplitIfMissing(expenseId: Long, tripId: Long, amountRm: Double, splitSpec: BackupSplitSpec?) {
                 if (splitSpec == null) return
                 val hasSplitAlready = db.rawQuery(
                     "SELECT expense_id FROM trip_expense_splits WHERE expense_id = ? LIMIT 1",
@@ -3060,19 +3245,49 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 if (hasSplitAlready) return
 
                 val totalCents = TripSplitEngine.rmToCents(amountRm)
-                val remapped = remapSharesMap(splitSpec.sharesCents)
-                if (remapped.isEmpty() || TripSplitEngine.isMeOnlyShareMap(remapped, totalCents)) return
-                val normalized = if (remapped.values.sum() == totalCents) {
-                    remapped
+                val orderedParticipants = loadOrderedParticipantsLocked(db, tripId)
+                val remappedShares = remapSharesMap(splitSpec.sharesCents)
+                val remappedPct = if (splitSpec.splitMode == SplitMode.PERCENTAGE) {
+                    remapPercentagesMap(splitSpec.percentagesBps)
                 } else {
-                    TripSplitEngine.rescaleSharesToTotalCents(remapped, splitSpec.splitMode, totalCents)
+                    emptyMap()
                 }
-                val sCv = ContentValues().apply {
-                    put("expense_id", expenseId)
-                    put("split_mode", splitSpec.splitMode.name)
-                    put("shares_json", TripSplitEngine.serializeSharesJson(normalized))
+                val usePercentages = splitSpec.splitMode == SplitMode.PERCENTAGE && remappedPct.isNotEmpty()
+
+                if (usePercentages) {
+                    if (remappedPct.size == 1 && remappedPct.containsKey(TripSplitEngine.ME_UID)) return
+                    val normalized = TripSplitEngine.computeSharesFromPercentagesBps(
+                        totalCents,
+                        remappedPct,
+                        orderedParticipants
+                    )
+                    val sCv = ContentValues().apply {
+                        put("expense_id", expenseId)
+                        put("split_mode", SplitMode.PERCENTAGE.name)
+                        put("shares_json", TripSplitEngine.serializeSharesJson(normalized))
+                        put("percentages_json", TripSplitEngine.serializePercentagesJson(remappedPct))
+                    }
+                    db.insertWithOnConflict("trip_expense_splits", null, sCv, SQLiteDatabase.CONFLICT_IGNORE)
+                } else {
+                    if (remappedShares.isEmpty() || TripSplitEngine.isMeOnlyShareMap(remappedShares, totalCents)) return
+                    val normalized = if (remappedShares.values.sum() == totalCents) {
+                        remappedShares
+                    } else {
+                        TripSplitEngine.rescaleSharesToTotalCents(
+                            remappedShares,
+                            splitSpec.splitMode,
+                            totalCents,
+                            orderedParticipants
+                        )
+                    }
+                    val sCv = ContentValues().apply {
+                        put("expense_id", expenseId)
+                        put("split_mode", splitSpec.splitMode.name)
+                        put("shares_json", TripSplitEngine.serializeSharesJson(normalized))
+                        put("percentages_json", "")
+                    }
+                    db.insertWithOnConflict("trip_expense_splits", null, sCv, SQLiteDatabase.CONFLICT_IGNORE)
                 }
-                db.insertWithOnConflict("trip_expense_splits", null, sCv, SQLiteDatabase.CONFLICT_IGNORE)
             }
 
             val matchedInBackup = BooleanArray(records.size)
@@ -3090,8 +3305,8 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     exact.consumed = true
                     matchedInBackup[i] = true
                     skipped++
-                    if (exact.tripId != null) {
-                        insertSplitIfMissing(exact.id, exact.amount, spec.splitSpec)
+                    exact.tripId?.let { tid ->
+                        insertSplitIfMissing(exact.id, tid, exact.amount, spec.splitSpec)
                     }
                 }
             }
@@ -3136,7 +3351,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 }
                 val newExpId = db.insertOrThrow("expenses", null, cv)
                 if (newExpId > 0L && mappedTripId != null) {
-                    insertSplitIfMissing(newExpId, e.amount, spec.splitSpec)
+                    insertSplitIfMissing(newExpId, mappedTripId, e.amount, spec.splitSpec)
                 }
                 added++
             }
@@ -3170,11 +3385,27 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
                 if (duplicateFriendExp) continue
 
+                val orderedParticipants = loadOrderedParticipantsLocked(db, mappedTripId)
                 val remappedShares = remapSharesMap(fe.sharesCents)
+                val remappedPct = if (fe.splitMode == SplitMode.PERCENTAGE) {
+                    remapPercentagesMap(fe.percentagesBps)
+                } else {
+                    emptyMap()
+                }
+                val usePercentages = fe.splitMode == SplitMode.PERCENTAGE && remappedPct.isNotEmpty()
+
                 val normalizedShares = when {
+                    usePercentages ->
+                        TripSplitEngine.computeSharesFromPercentagesBps(fe.amountCents, remappedPct, orderedParticipants)
                     remappedShares.isEmpty() -> mapOf(mappedPayerUid to fe.amountCents)
                     remappedShares.values.sum() == fe.amountCents -> remappedShares
-                    else -> TripSplitEngine.rescaleSharesToTotalCents(remappedShares, fe.splitMode, fe.amountCents)
+                    else ->
+                        TripSplitEngine.rescaleSharesToTotalCents(
+                            remappedShares,
+                            fe.splitMode,
+                            fe.amountCents,
+                            orderedParticipants
+                        )
                 }
                 val safeUid = if (fe.uid in existingFriendUids) {
                     "fexp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -3193,6 +3424,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     put("exchange_rate", fe.exchangeRate)
                     put("split_mode", fe.splitMode.name)
                     put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+                    put(
+                        "percentages_json",
+                        if (usePercentages) TripSplitEngine.serializePercentagesJson(remappedPct) else ""
+                    )
                     put("timestamp", fe.timestamp)
                     put("notes", fe.notes)
                 }
