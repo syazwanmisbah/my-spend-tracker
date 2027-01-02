@@ -174,6 +174,9 @@ private data class VaultSnapshotInfo(
     val categoryCount: Int,
     val cardCount: Int,
     val tripCount: Int,
+    val tripMemberCount: Int,
+    val splitRecordCount: Int,
+    val settlementCount: Int,
     val learnedShopCount: Int
 )
 
@@ -188,6 +191,9 @@ private data class InspectedBackupFile(
     val categoryCount: Int,
     val cardCount: Int,
     val tripCount: Int,
+    val tripMemberCount: Int,
+    val splitRecordCount: Int,
+    val settlementCount: Int,
     val learnedShopCount: Int,
     val earliestTimestamp: Long?,
     val latestTimestamp: Long?
@@ -277,6 +283,9 @@ private fun inspectBackupJsonFile(
     val shopArray = root.optJSONArray("merchants") ?: JSONArray()
     val cardArray = root.optJSONArray("credit_cards") ?: JSONArray()
     val tripArray = root.optJSONArray("trips") ?: JSONArray()
+    val memberArray = root.optJSONArray("trip_members") ?: JSONArray()
+    val friendExpArray = root.optJSONArray("trip_friend_expenses") ?: JSONArray()
+    val settlementArray = root.optJSONArray("trip_settlements") ?: JSONArray()
 
     for (i in 0 until catArray.length()) {
         val c = catArray.optJSONObject(i)
@@ -295,8 +304,36 @@ private fun inspectBackupJsonFile(
         }
     }
 
+    var validMemberCount = 0
+    for (i in 0 until memberArray.length()) {
+        val m = memberArray.optJSONObject(i)
+            ?: throw IllegalArgumentException("Invalid trip member entry at row ${i + 1}.")
+        if (m.optString("name", "").trim().isNotBlank() && m.optString("trip_uid", "").trim().isNotBlank()) {
+            validMemberCount++
+        }
+    }
+
+    var validFriendExpenseCount = 0
+    for (i in 0 until friendExpArray.length()) {
+        val fe = friendExpArray.optJSONObject(i)
+            ?: throw IllegalArgumentException("Invalid friend expense entry at row ${i + 1}.")
+        if (fe.optLong("amount_cents", 0L) > 0L && fe.optString("trip_uid", "").trim().isNotBlank()) {
+            validFriendExpenseCount++
+        }
+    }
+
+    var validSettlementCount = 0
+    for (i in 0 until settlementArray.length()) {
+        val st = settlementArray.optJSONObject(i)
+            ?: throw IllegalArgumentException("Invalid trip settlement entry at row ${i + 1}.")
+        if (st.optLong("amount_cents", 0L) > 0L && st.optString("trip_uid", "").trim().isNotBlank()) {
+            validSettlementCount++
+        }
+    }
+
     var incomeCount = 0
     var expenseCount = 0
+    var meSplitCount = 0
     var minTs: Long? = null
     var maxTs: Long? = null
 
@@ -311,6 +348,9 @@ private fun inspectBackupJsonFile(
         val amt = e.optDouble("amount", Double.NaN)
         if (amt.isNaN() || amt.isInfinite()) {
             throw IllegalArgumentException("Invalid transaction amount at row ${i + 1}.")
+        }
+        if (e.optJSONObject("expense_split") != null) {
+            meSplitCount++
         }
         val ts = e.getLong("timestamp")
         if (e.optBoolean("is_income", false)) incomeCount++ else expenseCount++
@@ -333,6 +373,9 @@ private fun inspectBackupJsonFile(
         categoryCount = catArray.length(),
         cardCount = parsedCardsCount,
         tripCount = validTripsCount,
+        tripMemberCount = validMemberCount,
+        splitRecordCount = meSplitCount + validFriendExpenseCount,
+        settlementCount = validSettlementCount,
         learnedShopCount = shopArray.length(),
         earliestTimestamp = minTs,
         latestTimestamp = maxTs
@@ -420,6 +463,10 @@ fun BackupRestoreScreen(
         val parsedRoot = runCatching { JSONObject(json) }.getOrNull()
         val shopCount = parsedRoot?.optJSONArray("merchants")?.length() ?: 0
         val tripCount = parsedRoot?.optJSONArray("trips")?.length() ?: 0
+        val memberCount = parsedRoot?.optJSONArray("trip_members")?.length() ?: 0
+        val friendExpCount = parsedRoot?.optJSONArray("trip_friend_expenses")?.length() ?: 0
+        val settlementCount = parsedRoot?.optJSONArray("trip_settlements")?.length() ?: 0
+        val meSplitCount = db.getAllTripExpenseSplits().size
         val inc = allTransactions.count { it.isIncome }
         VaultSnapshotInfo(
             jsonPayload = json,
@@ -430,6 +477,9 @@ fun BackupRestoreScreen(
             categoryCount = categories.size,
             cardCount = creditCards.size,
             tripCount = tripCount,
+            tripMemberCount = memberCount,
+            splitRecordCount = meSplitCount + friendExpCount,
+            settlementCount = settlementCount,
             learnedShopCount = shopCount
         )
     }
@@ -472,7 +522,8 @@ fun BackupRestoreScreen(
                 title = "Backup Saved Successfully",
                 detail = "$finalFileName (${formatByteSize(payloadBytes.size.toLong())}) • " +
                     "${snapshot.transactionCount} transactions, ${snapshot.tripCount} ${if (snapshot.tripCount == 1) "trip" else "trips"}, " +
-                    "${snapshot.categoryCount} categories, ${snapshot.cardCount} ${if (snapshot.cardCount == 1) "card" else "cards"}."
+                    "${snapshot.tripMemberCount} ${if (snapshot.tripMemberCount == 1) "friend" else "friends"}, " +
+                    "${snapshot.categoryCount} categories."
             )
             showSnackbarMsg("Backup saved to $finalFileName")
         } catch (e: Exception) {
@@ -692,7 +743,7 @@ fun BackupRestoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Export a complete snapshot of your ${AppBrand.NAME} data (including Travel Mode trips & FX rates) to a location of your choice.",
+                        text = "Export a complete snapshot of your ${AppBrand.NAME} data (including Travel Mode trips, friends, splits & settlements) to a location of your choice.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -713,7 +764,10 @@ fun BackupRestoreScreen(
                                 "Transactions",
                                 "${currentSnapshot.transactionCount} (${currentSnapshot.expenseCount} exp • ${currentSnapshot.incomeCount} inc)"
                             )
-                            MetadataRow("Travel Trips", "${currentSnapshot.tripCount}")
+                            MetadataRow(
+                                "Trips & Group Splits",
+                                "${currentSnapshot.tripCount} trips • ${currentSnapshot.tripMemberCount} friends • ${currentSnapshot.splitRecordCount} splits • ${currentSnapshot.settlementCount} settlements"
+                            )
                             MetadataRow("Categories", "${currentSnapshot.categoryCount} (incl. pins, budgets & icons)")
                             MetadataRow("Credit Cards", "${currentSnapshot.cardCount}")
                             MetadataRow("Shop Rules", "${currentSnapshot.learnedShopCount} learned merchants")
@@ -786,7 +840,10 @@ fun BackupRestoreScreen(
                                 "Transactions",
                                 "${fileInfo.transactionCount} (${fileInfo.expenseCount} exp • ${fileInfo.incomeCount} inc)"
                             )
-                            MetadataRow("Travel Trips", "${fileInfo.tripCount}")
+                            MetadataRow(
+                                "Trips & Group Splits",
+                                "${fileInfo.tripCount} trips • ${fileInfo.tripMemberCount} friends • ${fileInfo.splitRecordCount} splits • ${fileInfo.settlementCount} settlements"
+                            )
                             MetadataRow("Date Span", dateSpanText)
                             MetadataRow("Categories", "${fileInfo.categoryCount}")
                             MetadataRow("Credit Cards", "${fileInfo.cardCount}")
@@ -801,7 +858,7 @@ fun BackupRestoreScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Safe Merge: Existing transactions, trips, category settings, and credit cards remain intact. Duplicate records are skipped automatically.",
+                            text = "Safe Merge: Existing transactions, trips, friends, splits, settlements, category settings, and credit cards remain intact. Legacy v1 backups also restore cleanly.",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.brandPrimary,
                             modifier = Modifier.padding(10.dp)
@@ -1205,8 +1262,8 @@ private fun CurrentSnapshotInfoCard(snapshot: VaultSnapshotInfo) {
             )
             SnapshotMetricPill(
                 modifier = Modifier.weight(1f),
-                label = "Travel Trips",
-                value = snapshot.tripCount.toString(),
+                label = "Trips & Splits",
+                value = "${snapshot.tripCount} / ${snapshot.splitRecordCount}",
                 icon = SpendIcons.Plane
             )
         }
@@ -1388,11 +1445,11 @@ private fun BackupSafetyGuaranteesCard() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SafetyBulletRow(
                 title = "Complete Fidelity",
-                body = "Saves every transaction field (timestamps, payment methods, notes, foreign amounts, currencies, and exchange rates), Travel Mode trips, categories, learned merchant rules, and credit cards."
+                body = "Saves every transaction field, Travel Mode trips, trip friends, equal & custom splits, friend-paid group items, settlements, categories, learned merchant rules, and credit cards."
             )
             SafetyBulletRow(
                 title = "Backward-Compatible Merge",
-                body = "Restoring older backup files without trips works seamlessly alongside new Travel Mode backups without overwriting existing records."
+                body = "Restoring older backup files without trips or splits works seamlessly alongside new backups without overwriting existing records."
             )
             SafetyBulletRow(
                 title = "Atomic Validation",
