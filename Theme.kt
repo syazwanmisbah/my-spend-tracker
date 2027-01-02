@@ -2,8 +2,12 @@ package com.personal.spendtracker
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -26,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import java.util.Locale
 
@@ -106,16 +111,21 @@ object BrandPalette {
     val LightTextSecondary = Color(0xFF817B91)
     val LightBorder = Color(0xFFE7E1F5)
     val LightDivider = Color(0xFFF0ECF9)
+    val LightProgressTrack = Color(0xFFE8E2F6)
 
     val DarkBackground = Color(0xFF0F0B1A)
     val DarkSurface = Color(0xFF181328)
     val DarkSurfaceElevated = Color(0xFF211A36)
     val DarkPurplePrimary = Color(0xFF9E7BFF)
+    val DarkPurpleSecondary = Color(0xFFB392FF)
+    val DarkChartExpenseViolet = Color(0xFFA78BFA)
     val DarkLavenderContainer = Color(0xFF2D2052)
     val DarkTextPrimary = Color(0xFFF4F0FF)
-    val DarkTextSecondary = Color(0xFF9E96B2)
-    val DarkBorder = Color(0xFF2A2242)
-    val DarkDivider = Color(0xFF221B36)
+    val DarkTextSecondary = Color(0xFFA8A0BD)
+    val DarkBorder = Color(0xFF2C2346)
+    val DarkDivider = Color(0xFF241C3A)
+    val DarkChartGrid = Color(0xFF2F254D)
+    val DarkProgressTrack = Color(0xFF322752)
 
     val Success = Color(0xFF22B573)
     val SuccessSoftLight = Color(0xFFE6F8EF)
@@ -126,6 +136,7 @@ object BrandPalette {
     val WarningSoftDark = Color(0xFF38280C)
 
     val Danger = Color(0xFFE5485D)
+    val DangerSolidDark = Color(0xFFD9384E)
     val DangerSoftLight = Color(0xFFFCE8EB)
     val DangerSoftDark = Color(0xFF3B1720)
 }
@@ -134,6 +145,7 @@ object BrandPalette {
 data class SpendExtendedColors(
     val isDark: Boolean,
     val brandPrimary: Color,
+    val onBrandPrimary: Color,
     val brandSecondary: Color,
     val accentLavender: Color,
     val background: Color,
@@ -141,13 +153,19 @@ data class SpendExtendedColors(
     val surfaceSubtle: Color,
     val cardBorder: Color,
     val divider: Color,
+    val progressTrack: Color,
+    val chartGrid: Color,
+    val chartExpenseBar: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val success: Color,
+    val onSuccess: Color,
     val successContainer: Color,
     val warning: Color,
     val warningContainer: Color,
     val danger: Color,
+    val dangerSolid: Color,
+    val onDangerSolid: Color,
     val dangerContainer: Color,
     val heroGradientStart: Color,
     val heroGradientEnd: Color,
@@ -201,6 +219,7 @@ object SpendRadius {
 private val LightExtendedColors = SpendExtendedColors(
     isDark = false,
     brandPrimary = BrandPalette.DeepPurple,
+    onBrandPrimary = Color.White,
     brandSecondary = BrandPalette.VibrantPurple,
     accentLavender = BrandPalette.Lavender,
     background = BrandPalette.LightBackground,
@@ -208,13 +227,19 @@ private val LightExtendedColors = SpendExtendedColors(
     surfaceSubtle = BrandPalette.SoftLavenderSurface,
     cardBorder = BrandPalette.LightBorder,
     divider = BrandPalette.LightDivider,
+    progressTrack = BrandPalette.LightProgressTrack,
+    chartGrid = BrandPalette.LightBorder,
+    chartExpenseBar = BrandPalette.VibrantPurple,
     textPrimary = BrandPalette.LightTextPrimary,
     textSecondary = BrandPalette.LightTextSecondary,
     success = BrandPalette.Success,
+    onSuccess = Color.White,
     successContainer = BrandPalette.SuccessSoftLight,
     warning = BrandPalette.Warning,
     warningContainer = BrandPalette.WarningSoftLight,
     danger = BrandPalette.Danger,
+    dangerSolid = BrandPalette.Danger,
+    onDangerSolid = Color.White,
     dangerContainer = BrandPalette.DangerSoftLight,
     heroGradientStart = BrandPalette.DeepPurple,
     heroGradientEnd = BrandPalette.VibrantPurple,
@@ -225,20 +250,27 @@ private val LightExtendedColors = SpendExtendedColors(
 private val DarkExtendedColors = SpendExtendedColors(
     isDark = true,
     brandPrimary = BrandPalette.DarkPurplePrimary,
-    brandSecondary = BrandPalette.VibrantPurple,
+    onBrandPrimary = Color(0xFF1A0942),
+    brandSecondary = BrandPalette.DarkPurpleSecondary,
     accentLavender = BrandPalette.DarkLavenderContainer,
     background = BrandPalette.DarkBackground,
     surfaceCard = BrandPalette.DarkSurface,
     surfaceSubtle = BrandPalette.DarkSurfaceElevated,
     cardBorder = BrandPalette.DarkBorder,
     divider = BrandPalette.DarkDivider,
+    progressTrack = BrandPalette.DarkProgressTrack,
+    chartGrid = BrandPalette.DarkChartGrid,
+    chartExpenseBar = BrandPalette.DarkChartExpenseViolet,
     textPrimary = BrandPalette.DarkTextPrimary,
     textSecondary = BrandPalette.DarkTextSecondary,
     success = Color(0xFF34D399),
+    onSuccess = Color(0xFF052E1C),
     successContainer = BrandPalette.SuccessSoftDark,
     warning = Color(0xFFFBBF24),
     warningContainer = BrandPalette.WarningSoftDark,
     danger = Color(0xFFF87171),
+    dangerSolid = BrandPalette.DangerSolidDark,
+    onDangerSolid = Color.White,
     dangerContainer = BrandPalette.DangerSoftDark,
     heroGradientStart = Color(0xFF3D1A8E),
     heroGradientEnd = Color(0xFF632CE0),
@@ -290,10 +322,10 @@ private val DarkMaterialScheme = darkColorScheme(
     primaryContainer = BrandPalette.DarkLavenderContainer,
     onPrimaryContainer = BrandPalette.Lavender,
     inversePrimary = BrandPalette.DeepPurple,
-    secondary = BrandPalette.VibrantPurple,
-    onSecondary = Color.White,
+    secondary = BrandPalette.DarkPurpleSecondary,
+    onSecondary = Color(0xFF1A0942),
     secondaryContainer = BrandPalette.DarkLavenderContainer,
-    onSecondaryContainer = Color(0xFFDCCBFF),
+    onSecondaryContainer = Color(0xFFE9DFFF),
     tertiary = Color(0xFF34D399),
     onTertiary = Color(0xFF052E1C),
     tertiaryContainer = BrandPalette.SuccessSoftDark,
@@ -540,7 +572,7 @@ object CategoryPalette {
         presetByHex[clean]?.let { return it.visual(isDark) }
         return runCatching {
             val parsed = Color(android.graphics.Color.parseColor(clean))
-            val bg = if (isDark) parsed.copy(alpha = 0.22f) else parsed.copy(alpha = 0.14f)
+            val bg = if (isDark) parsed.copy(alpha = 0.24f) else parsed.copy(alpha = 0.14f)
             CategoryVisual(tint = parsed, container = bg)
         }.getOrNull()
     }
@@ -554,7 +586,6 @@ object CategoryPalette {
     }
 
     fun resolve(categoryName: String, isDark: Boolean, explicitHex: String = ""): CategoryVisual {
-        // Read styleRevision so active Composables recompose when colours are edited
         @Suppress("UNUSED_VARIABLE")
         val rev = styleRevision
 
@@ -604,6 +635,55 @@ object SpendTheme {
         get() = LocalSpendSpacing.current
 }
 
+private tailrec fun Context.findActivityWindow(): Window? = when (this) {
+    is Activity -> window
+    is ContextWrapper -> baseContext.findActivityWindow()
+    else -> null
+}
+
+private fun resolveComposeWindow(view: View): Window? {
+    var parent = view.parent
+    while (parent != null) {
+        if (parent is DialogWindowProvider) {
+            return parent.window
+        }
+        parent = parent.parent
+    }
+    return view.context.findActivityWindow()
+}
+
+/**
+ * Synchronizes status and navigation bar colours and icon contrast for both Activity
+ * and full-screen Compose Dialog windows.
+ */
+@Composable
+fun SyncSystemBars(
+    statusBarColor: Color? = null,
+    navigationBarColor: Color? = null
+) {
+    val colors = SpendTheme.colors
+    val resolvedStatus = statusBarColor ?: colors.background
+    val resolvedNav = navigationBarColor ?: colors.surfaceCard
+    val useDark = colors.isDark
+    val view = LocalView.current
+
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = resolveComposeWindow(view) ?: return@SideEffect
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                @Suppress("DEPRECATION")
+                window.statusBarColor = resolvedStatus.toArgb()
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = resolvedNav.toArgb()
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !useDark
+                controller.isAppearanceLightNavigationBars = !useDark
+            }
+        }
+    }
+}
+
 @Composable
 fun SpendTrackerTheme(
     themeMode: AppThemeMode = ThemePreferences.themeMode,
@@ -650,22 +730,14 @@ fun SpendTrackerTheme(
         }
     }
 
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            window.statusBarColor = extendedColors.background.toArgb()
-            window.navigationBarColor = extendedColors.surfaceCard.toArgb()
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !useDark
-            controller.isAppearanceLightNavigationBars = !useDark
-        }
-    }
-
     CompositionLocalProvider(
         LocalSpendColors provides extendedColors,
         LocalSpendSpacing provides responsiveSpacing
     ) {
+        SyncSystemBars(
+            statusBarColor = extendedColors.background,
+            navigationBarColor = extendedColors.surfaceCard
+        )
         MaterialTheme(
             colorScheme = materialScheme,
             typography = SpendTypography,
@@ -707,6 +779,7 @@ fun FintechHeroCard(
         modifier = modifier,
         shape = RoundedCornerShape(SpendRadius.hero),
         color = Color.Transparent,
+        border = if (colors.isDark) BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)) else null,
         shadowElevation = if (colors.isDark) 0.dp else 4.dp
     ) {
         Column(
