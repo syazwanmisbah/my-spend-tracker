@@ -144,6 +144,9 @@ private fun sanitizeMoneyDecimalInput(raw: String, maxWholeDigits: Int = 9): Str
     return sb.toString()
 }
 
+private fun sanitizePercentDecimalInput(raw: String): String =
+    sanitizeMoneyDecimalInput(raw, maxWholeDigits = 3)
+
 /**
  * Exact string-to-sen parser without floating-point drift (e.g. "33.34" -> 3334L).
  */
@@ -241,7 +244,7 @@ private fun sharePlainTextToWhatsAppOrChooser(context: Context, tripName: String
 
 /**
  * Dedicated Travel Mode Screen — manages Local & Overseas trips, optional Splid-style group
- * expense splitting, settle-up tracking, and per-trip breakdowns by day, category, and account.
+ * expense splitting (Equal, Percentage, Custom), settle-up tracking, and per-trip breakdowns.
  */
 @Composable
 fun TravelScreen(
@@ -400,12 +403,17 @@ fun TravelScreen(
         }
 
         for (fExp in tripFriendExpenses) {
-            val normalized = if (fExp.sharesCents.isEmpty()) {
+            val normalized = if (fExp.sharesCents.isEmpty() && fExp.percentagesBps.isEmpty()) {
                 mapOf(fExp.paidByMemberUid to fExp.amountCents)
             } else if (fExp.sharesCents.values.sum() == fExp.amountCents) {
                 fExp.sharesCents
             } else {
-                TripSplitEngine.rescaleSharesToTotalCents(fExp.sharesCents, fExp.splitMode, fExp.amountCents)
+                TripSplitEngine.rescaleSharesToTotalCents(
+                    existingShares = fExp.sharesCents,
+                    mode = fExp.splitMode,
+                    newTotalCents = fExp.amountCents,
+                    percentagesBps = fExp.percentagesBps
+                )
             }
             val myCents = normalized[TripSplitEngine.ME_UID] ?: 0L
             if (myCents > 0L) {
@@ -530,12 +538,17 @@ fun TravelScreen(
                         }
                         is TripTimelineItem.FriendPaid -> {
                             val fe = entry.friendExpense
-                            val normalized = if (fe.sharesCents.isEmpty()) {
+                            val normalized = if (fe.sharesCents.isEmpty() && fe.percentagesBps.isEmpty()) {
                                 mapOf(fe.paidByMemberUid to fe.amountCents)
                             } else if (fe.sharesCents.values.sum() == fe.amountCents) {
                                 fe.sharesCents
                             } else {
-                                TripSplitEngine.rescaleSharesToTotalCents(fe.sharesCents, fe.splitMode, fe.amountCents)
+                                TripSplitEngine.rescaleSharesToTotalCents(
+                                    existingShares = fe.sharesCents,
+                                    mode = fe.splitMode,
+                                    newTotalCents = fe.amountCents,
+                                    percentagesBps = fe.percentagesBps
+                                )
                             }
                             dayMyShare += (normalized[TripSplitEngine.ME_UID] ?: 0L)
                         }
@@ -2760,11 +2773,19 @@ private fun TripTransactionRowCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val totalCents = TripSplitEngine.rmToCents(item.amount)
-    val isSplitActive = attachedSplit != null &&
-        attachedSplit.sharesCents.isNotEmpty() &&
-        !TripSplitEngine.isMeOnlyShareMap(attachedSplit.sharesCents, totalCents)
+    val isSplitActive = attachedSplit != null && (
+        (attachedSplit.splitMode == SplitMode.PERCENTAGE && attachedSplit.percentagesBps.isNotEmpty() &&
+            !(attachedSplit.percentagesBps.size == 1 && attachedSplit.percentagesBps.containsKey(TripSplitEngine.ME_UID))) ||
+            (attachedSplit.sharesCents.isNotEmpty() &&
+                !TripSplitEngine.isMeOnlyShareMap(attachedSplit.sharesCents, totalCents))
+        )
     val myShareCents = TripSplitEngine.myShareForMeExpenseCents(item, attachedSplit)
-    val sharerCount = attachedSplit?.sharesCents?.count { it.value > 0L } ?: 1
+    val sharerCount = when {
+        attachedSplit == null -> 1
+        attachedSplit.splitMode == SplitMode.PERCENTAGE && attachedSplit.percentagesBps.isNotEmpty() ->
+            attachedSplit.percentagesBps.count { it.value > 0 }
+        else -> attachedSplit.sharesCents.count { it.value > 0L }
+    }
 
     Surface(
         shape = RoundedCornerShape(SpendRadius.card),
@@ -3048,16 +3069,25 @@ private fun TripFriendTransactionRowCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val normalizedShares = remember(item) {
-        if (item.sharesCents.isEmpty()) {
+        if (item.sharesCents.isEmpty() && item.percentagesBps.isEmpty()) {
             mapOf(item.paidByMemberUid to item.amountCents)
         } else if (item.sharesCents.values.sum() == item.amountCents) {
             item.sharesCents
         } else {
-            TripSplitEngine.rescaleSharesToTotalCents(item.sharesCents, item.splitMode, item.amountCents)
+            TripSplitEngine.rescaleSharesToTotalCents(
+                existingShares = item.sharesCents,
+                mode = item.splitMode,
+                newTotalCents = item.amountCents,
+                percentagesBps = item.percentagesBps
+            )
         }
     }
     val myShareCents = normalizedShares[TripSplitEngine.ME_UID] ?: 0L
-    val sharerCount = normalizedShares.count { it.value > 0L }
+    val sharerCount = if (item.splitMode == SplitMode.PERCENTAGE && item.percentagesBps.isNotEmpty()) {
+        item.percentagesBps.count { it.value > 0 }
+    } else {
+        normalizedShares.count { it.value > 0L }
+    }
 
     Surface(
         shape = RoundedCornerShape(SpendRadius.card),
@@ -3444,7 +3474,7 @@ fun TripFriendsSheet(
 /**
  * Split Configuration Sheet for an existing "Me"-paid trip transaction.
  * Lets the user include/exclude the expense in the group split, pick Who Paid (Me or a friend),
- * and choose Equal or Custom cent-exact shares.
+ * and choose Equal, Percentage, or Custom cent-exact shares.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -3486,7 +3516,13 @@ private fun TripExpenseSplitSheet(
     val customInputMap = remember(expense.id, existingSplit) {
         mutableStateMapOf<String, String>().apply {
             val seedShares = if (existingSplit != null && existingSplit.sharesCents.isNotEmpty()) {
-                TripSplitEngine.rescaleSharesToTotalCents(existingSplit.sharesCents, existingSplit.splitMode, totalCents, participants)
+                TripSplitEngine.rescaleSharesToTotalCents(
+                    existingShares = existingSplit.sharesCents,
+                    mode = existingSplit.splitMode,
+                    newTotalCents = totalCents,
+                    orderedParticipants = participants,
+                    percentagesBps = existingSplit.percentagesBps
+                )
             } else {
                 TripSplitEngine.computeEqualSharesCents(totalCents, participants.map { it.uid }, participants)
             }
@@ -3497,10 +3533,34 @@ private fun TripExpenseSplitSheet(
         }
     }
 
+    var percentEdited by remember(expense.id, existingSplit) {
+        mutableStateOf(existingSplit?.splitMode == SplitMode.PERCENTAGE)
+    }
+
+    val percentInputMap = remember(expense.id, existingSplit) {
+        mutableStateMapOf<String, String>().apply {
+            val seedBps = when {
+                existingSplit?.splitMode == SplitMode.PERCENTAGE && existingSplit.percentagesBps.isNotEmpty() ->
+                    existingSplit.percentagesBps
+                existingSplit?.splitMode == SplitMode.PERCENTAGE && existingSplit.sharesCents.isNotEmpty() ->
+                    TripSplitEngine.deriveFallbackPercentagesBps(existingSplit.sharesCents, participants)
+                else ->
+                    TripSplitEngine.computeEqualPercentagesBps(participants.map { it.uid }, participants)
+            }
+            participants.forEach { p ->
+                val bps = seedBps[p.uid] ?: 0
+                put(p.uid, TripSplitEngine.formatBpsPlainInput(bps))
+            }
+        }
+    }
+
     LaunchedEffect(participants.size) {
         participants.forEach { p ->
             if (!customInputMap.containsKey(p.uid)) {
                 customInputMap[p.uid] = ""
+            }
+            if (!percentInputMap.containsKey(p.uid)) {
+                percentInputMap[p.uid] = ""
             }
         }
     }
@@ -3509,25 +3569,52 @@ private fun TripExpenseSplitSheet(
         TripSplitEngine.computeEqualSharesCents(totalCents, selectedEqualUids, participants)
     }
 
+    val percentBpsMap: Map<String, Int> = participants.associate { p ->
+        p.uid to TripSplitEngine.parsePercentInputToBps(percentInputMap[p.uid].orEmpty())
+    }
+    val percentAllocatedBps = percentBpsMap.values.sum()
+    val percentDiffBps = TripSplitEngine.TOTAL_PERCENT_BPS - percentAllocatedBps
+    val percentSharesExact = if (percentDiffBps == 0 && totalCents > 0L) {
+        TripSplitEngine.computeSharesFromPercentagesBps(
+            totalCents = totalCents,
+            percentagesBps = percentBpsMap.filterValues { it > 0 },
+            orderedParticipants = participants
+        )
+    } else {
+        emptyMap()
+    }
+
     val customSharesCents: Map<String, Long> = participants.associate { p ->
         p.uid to parseRmInputToCents(customInputMap[p.uid].orEmpty())
     }
     val customAllocatedCents = customSharesCents.values.sum()
     val customDiffCents = totalCents - customAllocatedCents
 
-    val activeSharesToSave = if (splitMode == SplitMode.EQUAL) {
-        equalSharesPreview
+    val activeSharesToSave = when (splitMode) {
+        SplitMode.EQUAL -> equalSharesPreview
+        SplitMode.PERCENTAGE -> percentSharesExact
+        SplitMode.CUSTOM -> customSharesCents.filterValues { it > 0L }
+    }
+    val activePercentagesToSave = if (splitMode == SplitMode.PERCENTAGE) {
+        percentBpsMap.filterValues { it > 0 }
     } else {
-        customSharesCents.filterValues { it > 0L }
+        emptyMap()
     }
 
     val isValidToSave = totalCents > 0L && when (splitMode) {
         SplitMode.EQUAL -> selectedEqualUids.isNotEmpty() && activeSharesToSave.values.sum() == totalCents
+        SplitMode.PERCENTAGE ->
+            percentDiffBps == 0 &&
+                activePercentagesToSave.isNotEmpty() &&
+                activeSharesToSave.values.sum() == totalCents
         SplitMode.CUSTOM -> customDiffCents == 0L && activeSharesToSave.isNotEmpty()
     }
 
-    val hasExistingActiveSplit = existingSplit != null &&
-        !TripSplitEngine.isMeOnlyShareMap(existingSplit.sharesCents, totalCents)
+    val hasExistingActiveSplit = existingSplit != null && (
+        (existingSplit.splitMode == SplitMode.PERCENTAGE && existingSplit.percentagesBps.isNotEmpty() &&
+            !(existingSplit.percentagesBps.size == 1 && existingSplit.percentagesBps.containsKey(TripSplitEngine.ME_UID))) ||
+            !TripSplitEngine.isMeOnlyShareMap(existingSplit.sharesCents, totalCents)
+        )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -3670,20 +3757,38 @@ private fun TripExpenseSplitSheet(
                 }
             }
 
-            // 2. Who Shares It (Equal vs Custom)
+            // 2. Who Shares It (Equal vs Percentage vs Custom)
             SplitSharesSelectorBlock(
                 participants = participants,
                 totalCents = totalCents,
                 splitMode = splitMode,
                 selectedEqualUids = selectedEqualUids,
                 equalSharesPreview = equalSharesPreview,
+                percentInputMap = percentInputMap,
+                percentBpsMap = percentBpsMap,
+                percentDiffBps = percentDiffBps,
+                percentExactShares = percentSharesExact,
                 customInputMap = customInputMap,
                 customDiffCents = customDiffCents,
                 onChangeMode = { nextMode ->
-                    if (nextMode == SplitMode.CUSTOM && splitMode == SplitMode.EQUAL) {
+                    if (nextMode == SplitMode.PERCENTAGE && !percentEdited) {
+                        val seedUids = selectedEqualUids.ifEmpty { participants.map { it.uid }.toSet() }
+                        val eqBps = TripSplitEngine.computeEqualPercentagesBps(seedUids, participants)
                         participants.forEach { p ->
-                            val c = equalSharesPreview[p.uid] ?: 0L
-                            customInputMap[p.uid] = if (c > 0L) formatCentsPlainInput(c) else ""
+                            percentInputMap[p.uid] = TripSplitEngine.formatBpsPlainInput(eqBps[p.uid] ?: 0)
+                        }
+                    }
+                    if (nextMode == SplitMode.CUSTOM) {
+                        val seedShares = when (splitMode) {
+                            SplitMode.EQUAL -> equalSharesPreview
+                            SplitMode.PERCENTAGE -> if (percentDiffBps == 0) percentSharesExact else emptyMap()
+                            SplitMode.CUSTOM -> emptyMap()
+                        }
+                        if (seedShares.isNotEmpty()) {
+                            participants.forEach { p ->
+                                val c = seedShares[p.uid] ?: 0L
+                                customInputMap[p.uid] = if (c > 0L) formatCentsPlainInput(c) else ""
+                            }
                         }
                     }
                     splitMode = nextMode
@@ -3697,7 +3802,8 @@ private fun TripExpenseSplitSheet(
                 },
                 onSelectAllEqual = {
                     selectedEqualUids = participants.map { it.uid }.toSet()
-                }
+                },
+                onPercentEdited = { percentEdited = true }
             )
 
             if (errorText != null) {
@@ -3715,9 +3821,15 @@ private fun TripExpenseSplitSheet(
                         db.saveMeExpenseSplit(
                             expenseId = expense.id,
                             splitMode = splitMode,
-                            sharesCents = activeSharesToSave
+                            sharesCents = activeSharesToSave,
+                            percentagesBps = activePercentagesToSave
                         )
-                        val isMeOnly = TripSplitEngine.isMeOnlyShareMap(activeSharesToSave, totalCents)
+                        val isMeOnly = if (splitMode == SplitMode.PERCENTAGE) {
+                            activePercentagesToSave.size == 1 &&
+                                activePercentagesToSave.containsKey(TripSplitEngine.ME_UID)
+                        } else {
+                            TripSplitEngine.isMeOnlyShareMap(activeSharesToSave, totalCents)
+                        }
                         onSavedMessage(
                             if (isMeOnly) "Set '${expense.merchant}' to Paid by Me, for Me only"
                             else "Saved split for '${expense.merchant}'"
@@ -3727,7 +3839,8 @@ private fun TripExpenseSplitSheet(
                             expenseId = expense.id,
                             paidByMemberUid = paidByUid,
                             splitMode = splitMode,
-                            sharesCents = activeSharesToSave
+                            sharesCents = activeSharesToSave,
+                            percentagesBps = activePercentagesToSave
                         )
                         val payerName = participants.firstOrNull { it.uid == paidByUid }?.name ?: "Friend"
                         if (converted != null) {
@@ -3738,7 +3851,9 @@ private fun TripExpenseSplitSheet(
                 shape = RoundedCornerShape(SpendRadius.md),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brandPrimary,
-                    contentColor = colors.onBrandPrimary
+                    contentColor = colors.onBrandPrimary,
+                    disabledContainerColor = colors.surfaceSubtle,
+                    disabledContentColor = colors.textSecondary.copy(alpha = 0.6f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3748,7 +3863,7 @@ private fun TripExpenseSplitSheet(
                     text = "Save Split",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (isValidToSave) colors.onBrandPrimary else colors.textSecondary
+                    color = if (isValidToSave) colors.onBrandPrimary else colors.textSecondary.copy(alpha = 0.6f)
                 )
             }
 
@@ -3760,7 +3875,7 @@ private fun TripExpenseSplitSheet(
 /**
  * Add or Edit a Friend-Paid (or New Group Split) Trip Expense Sheet.
  * Supports Local (RM) & Overseas (FX + rate -> RM), Who Paid (Friend or Me), Category, Date,
- * and Equal / Custom cent-exact shares.
+ * and Equal / Percentage / Custom cent-exact shares.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -3870,8 +3985,45 @@ private fun FriendOrGroupExpenseEditorSheet(
         }
     }
 
+    var percentEdited by remember(existingFriendExpense) {
+        mutableStateOf(existingFriendExpense?.splitMode == SplitMode.PERCENTAGE)
+    }
+
+    val percentInputMap = remember(existingFriendExpense) {
+        mutableStateMapOf<String, String>().apply {
+            val seedBps = when {
+                existingFriendExpense?.splitMode == SplitMode.PERCENTAGE &&
+                    existingFriendExpense.percentagesBps.isNotEmpty() ->
+                    existingFriendExpense.percentagesBps
+                existingFriendExpense?.splitMode == SplitMode.PERCENTAGE &&
+                    existingFriendExpense.sharesCents.isNotEmpty() ->
+                    TripSplitEngine.deriveFallbackPercentagesBps(existingFriendExpense.sharesCents, participants)
+                else ->
+                    TripSplitEngine.computeEqualPercentagesBps(participants.map { it.uid }, participants)
+            }
+            participants.forEach { p ->
+                put(p.uid, TripSplitEngine.formatBpsPlainInput(seedBps[p.uid] ?: 0))
+            }
+        }
+    }
+
     val equalSharesPreview = remember(totalCents, selectedEqualUids, participants) {
         TripSplitEngine.computeEqualSharesCents(totalCents, selectedEqualUids, participants)
+    }
+
+    val percentBpsMap: Map<String, Int> = participants.associate { p ->
+        p.uid to TripSplitEngine.parsePercentInputToBps(percentInputMap[p.uid].orEmpty())
+    }
+    val percentAllocatedBps = percentBpsMap.values.sum()
+    val percentDiffBps = TripSplitEngine.TOTAL_PERCENT_BPS - percentAllocatedBps
+    val percentSharesExact = if (percentDiffBps == 0 && totalCents > 0L) {
+        TripSplitEngine.computeSharesFromPercentagesBps(
+            totalCents = totalCents,
+            percentagesBps = percentBpsMap.filterValues { it > 0 },
+            orderedParticipants = participants
+        )
+    } else {
+        emptyMap()
     }
 
     val customSharesCents: Map<String, Long> = participants.associate { p ->
@@ -3880,10 +4032,15 @@ private fun FriendOrGroupExpenseEditorSheet(
     val customAllocatedCents = customSharesCents.values.sum()
     val customDiffCents = totalCents - customAllocatedCents
 
-    val activeSharesToSave = if (splitMode == SplitMode.EQUAL) {
-        equalSharesPreview
+    val activeSharesToSave = when (splitMode) {
+        SplitMode.EQUAL -> equalSharesPreview
+        SplitMode.PERCENTAGE -> percentSharesExact
+        SplitMode.CUSTOM -> customSharesCents.filterValues { it > 0L }
+    }
+    val activePercentagesToSave = if (splitMode == SplitMode.PERCENTAGE) {
+        percentBpsMap.filterValues { it > 0 }
     } else {
-        customSharesCents.filterValues { it > 0L }
+        emptyMap()
     }
 
     val parsedFxAmount = foreignAmountText.toDoubleOrNull() ?: 0.0
@@ -3892,6 +4049,10 @@ private fun FriendOrGroupExpenseEditorSheet(
 
     val canSave = totalCents > 0L && fxValid && when (splitMode) {
         SplitMode.EQUAL -> selectedEqualUids.isNotEmpty() && activeSharesToSave.values.sum() == totalCents
+        SplitMode.PERCENTAGE ->
+            percentDiffBps == 0 &&
+                activePercentagesToSave.isNotEmpty() &&
+                activeSharesToSave.values.sum() == totalCents
         SplitMode.CUSTOM -> customDiffCents == 0L && activeSharesToSave.isNotEmpty()
     }
 
@@ -4124,20 +4285,38 @@ private fun FriendOrGroupExpenseEditorSheet(
                 }
             }
 
-            // 4. Equal vs Custom Shares
+            // 4. Equal vs Percentage vs Custom Shares
             SplitSharesSelectorBlock(
                 participants = participants,
                 totalCents = totalCents,
                 splitMode = splitMode,
                 selectedEqualUids = selectedEqualUids,
                 equalSharesPreview = equalSharesPreview,
+                percentInputMap = percentInputMap,
+                percentBpsMap = percentBpsMap,
+                percentDiffBps = percentDiffBps,
+                percentExactShares = percentSharesExact,
                 customInputMap = customInputMap,
                 customDiffCents = customDiffCents,
                 onChangeMode = { nextMode ->
-                    if (nextMode == SplitMode.CUSTOM && splitMode == SplitMode.EQUAL) {
+                    if (nextMode == SplitMode.PERCENTAGE && !percentEdited) {
+                        val seedUids = selectedEqualUids.ifEmpty { participants.map { it.uid }.toSet() }
+                        val eqBps = TripSplitEngine.computeEqualPercentagesBps(seedUids, participants)
                         participants.forEach { p ->
-                            val c = equalSharesPreview[p.uid] ?: 0L
-                            customInputMap[p.uid] = if (c > 0L) formatCentsPlainInput(c) else ""
+                            percentInputMap[p.uid] = TripSplitEngine.formatBpsPlainInput(eqBps[p.uid] ?: 0)
+                        }
+                    }
+                    if (nextMode == SplitMode.CUSTOM) {
+                        val seedShares = when (splitMode) {
+                            SplitMode.EQUAL -> equalSharesPreview
+                            SplitMode.PERCENTAGE -> if (percentDiffBps == 0) percentSharesExact else emptyMap()
+                            SplitMode.CUSTOM -> emptyMap()
+                        }
+                        if (seedShares.isNotEmpty()) {
+                            participants.forEach { p ->
+                                val c = seedShares[p.uid] ?: 0L
+                                customInputMap[p.uid] = if (c > 0L) formatCentsPlainInput(c) else ""
+                            }
                         }
                     }
                     splitMode = nextMode
@@ -4151,7 +4330,8 @@ private fun FriendOrGroupExpenseEditorSheet(
                 },
                 onSelectAllEqual = {
                     selectedEqualUids = participants.map { it.uid }.toSet()
-                }
+                },
+                onPercentEdited = { percentEdited = true }
             )
 
             // 5. Category & Date
@@ -4216,7 +4396,8 @@ private fun FriendOrGroupExpenseEditorSheet(
                             splitMode = splitMode,
                             sharesCents = activeSharesToSave,
                             timestamp = chosenTs,
-                            notes = notes
+                            notes = notes,
+                            percentagesBps = activePercentagesToSave
                         )
                         onSavedMessage(
                             if (isEditing) "Updated '$cleanDesc'"
@@ -4238,13 +4419,15 @@ private fun FriendOrGroupExpenseEditorSheet(
                                 splitMode = splitMode,
                                 sharesCents = activeSharesToSave,
                                 timestamp = chosenTs,
-                                notes = notes
+                                notes = notes,
+                                percentagesBps = activePercentagesToSave
                             )
                             db.convertFriendExpenseToMePaid(
                                 friendExpenseId = existingFriendExpense.id,
                                 paymentMethod = mePaymentMethod,
                                 splitMode = splitMode,
-                                sharesCents = activeSharesToSave
+                                sharesCents = activeSharesToSave,
+                                percentagesBps = activePercentagesToSave
                             )
                             onSavedMessage("Converted '$cleanDesc' to Paid by Me")
                         } else {
@@ -4272,7 +4455,8 @@ private fun FriendOrGroupExpenseEditorSheet(
                                 db.saveMeExpenseSplit(
                                     expenseId = savedMe.id,
                                     splitMode = splitMode,
-                                    sharesCents = activeSharesToSave
+                                    sharesCents = activeSharesToSave,
+                                    percentagesBps = activePercentagesToSave
                                 )
                                 onSavedMessage("Saved '$cleanDesc' to '${trip.name}' with split")
                             }
@@ -4282,7 +4466,9 @@ private fun FriendOrGroupExpenseEditorSheet(
                 shape = RoundedCornerShape(SpendRadius.md),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.brandPrimary,
-                    contentColor = colors.onBrandPrimary
+                    contentColor = colors.onBrandPrimary,
+                    disabledContainerColor = colors.surfaceSubtle,
+                    disabledContentColor = colors.textSecondary.copy(alpha = 0.6f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4292,7 +4478,7 @@ private fun FriendOrGroupExpenseEditorSheet(
                     text = if (isEditing) "Save Changes" else "Save Group Expense",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (canSave) colors.onBrandPrimary else colors.textSecondary
+                    color = if (canSave) colors.onBrandPrimary else colors.textSecondary.copy(alpha = 0.6f)
                 )
             }
 
@@ -4313,7 +4499,7 @@ private fun FriendOrGroupExpenseEditorSheet(
 }
 
 /**
- * Shared Equal / Custom Cent-Exact Share Allocation Component used by both split sheets.
+ * Shared Equal / Percentage / Custom Cent-Exact Share Allocation Component used by both split sheets.
  */
 @Composable
 private fun SplitSharesSelectorBlock(
@@ -4322,11 +4508,16 @@ private fun SplitSharesSelectorBlock(
     splitMode: SplitMode,
     selectedEqualUids: Set<String>,
     equalSharesPreview: Map<String, Long>,
+    percentInputMap: MutableMap<String, String>,
+    percentBpsMap: Map<String, Int>,
+    percentDiffBps: Int,
+    percentExactShares: Map<String, Long>,
     customInputMap: MutableMap<String, String>,
     customDiffCents: Long,
     onChangeMode: (SplitMode) -> Unit,
     onToggleEqualUid: (String) -> Unit,
-    onSelectAllEqual: () -> Unit
+    onSelectAllEqual: () -> Unit,
+    onPercentEdited: () -> Unit
 ) {
     val colors = SpendTheme.colors
 
@@ -4341,18 +4532,41 @@ private fun SplitSharesSelectorBlock(
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textPrimary
             )
-            if (splitMode == SplitMode.EQUAL && selectedEqualUids.size < participants.size) {
-                Text(
-                    text = "Select All",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.brandPrimary,
-                    modifier = Modifier.clickable { onSelectAllEqual() }
-                )
+            when (splitMode) {
+                SplitMode.EQUAL -> {
+                    if (selectedEqualUids.size < participants.size) {
+                        Text(
+                            text = "Select All",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary,
+                            modifier = Modifier.clickable { onSelectAllEqual() }
+                        )
+                    }
+                }
+                SplitMode.PERCENTAGE -> {
+                    Text(
+                        text = "Reset Equal %",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.brandPrimary,
+                        modifier = Modifier.clickable {
+                            val eqBps = TripSplitEngine.computeEqualPercentagesBps(
+                                selectedUids = participants.map { it.uid },
+                                orderedParticipants = participants
+                            )
+                            participants.forEach { p ->
+                                percentInputMap[p.uid] = TripSplitEngine.formatBpsPlainInput(eqBps[p.uid] ?: 0)
+                            }
+                            onPercentEdited()
+                        }
+                    )
+                }
+                SplitMode.CUSTOM -> Unit
             }
         }
 
-        // Equal vs Custom Segmented Toggle
+        // Equal | Percentage | Custom Segmented Toggle
         Surface(
             shape = RoundedCornerShape(SpendRadius.pill),
             color = colors.surfaceSubtle,
@@ -4363,7 +4577,7 @@ private fun SplitSharesSelectorBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 SplitMode.values().forEach { mode ->
                     val selected = splitMode == mode
@@ -4376,151 +4590,282 @@ private fun SplitSharesSelectorBlock(
                             .clickable { onChangeMode(mode) }
                     ) {
                         Text(
-                            text = if (mode == SplitMode.EQUAL) "Split Equally" else "Custom Amounts",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) colors.onBrandPrimary else colors.textSecondary,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 9.dp)
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
                         )
                     }
                 }
             }
         }
 
-        if (splitMode == SplitMode.EQUAL) {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                participants.forEach { p ->
-                    val checked = p.uid in selectedEqualUids
-                    val shareCents = equalSharesPreview[p.uid] ?: 0L
-                    Surface(
-                        shape = RoundedCornerShape(SpendRadius.md),
-                        color = if (checked) colors.accentLavender else colors.surfaceSubtle,
-                        border = BorderStroke(
-                            1.dp,
-                            if (checked) colors.brandPrimary.copy(alpha = 0.55f) else colors.cardBorder
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(SpendRadius.md))
-                            .clickable { onToggleEqualUid(p.uid) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+        when (splitMode) {
+            SplitMode.EQUAL -> {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    participants.forEach { p ->
+                        val checked = p.uid in selectedEqualUids
+                        val shareCents = equalSharesPreview[p.uid] ?: 0L
+                        Surface(
+                            shape = RoundedCornerShape(SpendRadius.md),
+                            color = if (checked) colors.accentLavender else colors.surfaceSubtle,
+                            border = BorderStroke(
+                                1.dp,
+                                if (checked) colors.brandPrimary.copy(alpha = 0.55f) else colors.cardBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(SpendRadius.md))
+                                .clickable { onToggleEqualUid(p.uid) }
                         ) {
                             Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = null
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = null
+                                    )
+                                    Text(
+                                        text = p.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                        color = colors.textPrimary
+                                    )
+                                }
+
+                                Text(
+                                    text = if (checked) {
+                                        TripSplitEngine.formatCentsRm(shareCents, masked = false)
+                                    } else {
+                                        "RM 0.00"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (checked) colors.brandPrimary else colors.textSecondary
                                 )
+                            }
+                        }
+                    }
+                    if (selectedEqualUids.isEmpty()) {
+                        Text(
+                            text = "Select at least 1 person to share this expense.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.danger
+                        )
+                    }
+                }
+            }
+
+            SplitMode.PERCENTAGE -> {
+                val blankUids = participants
+                    .filter { percentInputMap[it.uid].orEmpty().isBlank() }
+                    .map { it.uid }
+                val zeroBpsUids = participants
+                    .filter { (percentBpsMap[it.uid] ?: 0) == 0 }
+                    .map { it.uid }
+                val unfilledUids = blankUids.ifEmpty { zeroBpsUids }
+                val canSplitRemaining = percentDiffBps > 0 && unfilledUids.isNotEmpty()
+
+                Surface(
+                    shape = RoundedCornerShape(SpendRadius.sm),
+                    color = when {
+                        percentDiffBps == 0 -> colors.successContainer
+                        percentDiffBps < 0 -> colors.dangerContainer
+                        else -> colors.warningContainer
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val statusMsg = when {
+                        percentDiffBps == 0 && totalCents > 0L ->
+                            "Exact 100.00%! Shares add up to ${TripSplitEngine.formatCentsRm(totalCents, masked = false)}"
+                        percentDiffBps == 0 ->
+                            "Exact 100.00% assigned — enter total RM above"
+                        percentDiffBps > 0 ->
+                            "Remaining to assign: ${TripSplitEngine.formatBpsLabel(percentDiffBps)}"
+                        else ->
+                            "Over 100.00% by: ${TripSplitEngine.formatBpsLabel(abs(percentDiffBps))}"
+                    }
+                    val statusFg = when {
+                        percentDiffBps == 0 -> colors.success
+                        percentDiffBps < 0 -> colors.danger
+                        else -> colors.warning
+                    }
+                    Text(
+                        text = statusMsg,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = statusFg,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+
+                if (canSplitRemaining) {
+                    OutlinedButton(
+                        onClick = {
+                            val updated = TripSplitEngine.splitRemainingPercentageEquallyBps(
+                                currentBps = percentBpsMap,
+                                unfilledUids = unfilledUids,
+                                orderedParticipants = participants
+                            )
+                            participants.forEach { p ->
+                                percentInputMap[p.uid] = TripSplitEngine.formatBpsPlainInput(updated[p.uid] ?: 0)
+                            }
+                            onPercentEdited()
+                        },
+                        shape = RoundedCornerShape(SpendRadius.pill),
+                        border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Split remaining ${TripSplitEngine.formatBpsLabel(percentDiffBps)} equally (${unfilledUids.size} unfilled)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    participants.forEach { p ->
+                        val bps = percentBpsMap[p.uid] ?: 0
+                        val liveCents = if (percentDiffBps == 0 && totalCents > 0L) {
+                            percentExactShares[p.uid] ?: 0L
+                        } else {
+                            TripSplitEngine.previewShareFromBpsCents(totalCents, bps)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1.05f)) {
                                 Text(
                                     text = p.name,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                                    color = colors.textPrimary
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (totalCents > 0L) {
+                                        TripSplitEngine.formatCentsRm(liveCents, masked = false)
+                                    } else {
+                                        "RM 0.00"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (bps > 0) colors.brandPrimary else colors.textSecondary
                                 )
                             }
 
-                            Text(
-                                text = if (checked) {
-                                    TripSplitEngine.formatCentsRm(shareCents, masked = false)
-                                } else {
-                                    "RM 0.00"
+                            OutlinedTextField(
+                                value = percentInputMap[p.uid].orEmpty(),
+                                onValueChange = { raw ->
+                                    percentInputMap[p.uid] = sanitizePercentDecimalInput(raw)
+                                    onPercentEdited()
                                 },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (checked) colors.brandPrimary else colors.textSecondary
+                                suffix = { Text("%") },
+                                placeholder = { Text("0") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(SpendRadius.sm),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(0.95f)
                             )
                         }
                     }
                 }
-                if (selectedEqualUids.isEmpty()) {
+            }
+
+            SplitMode.CUSTOM -> {
+                // Custom Cent-Exact Amounts Mode
+                Surface(
+                    shape = RoundedCornerShape(SpendRadius.sm),
+                    color = when {
+                        totalCents <= 0L -> colors.surfaceSubtle
+                        customDiffCents == 0L -> colors.successContainer
+                        else -> colors.warningContainer
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val statusMsg = when {
+                        totalCents <= 0L -> "Enter the expense total above first"
+                        customDiffCents == 0L -> "Exact match! Shares add up to ${TripSplitEngine.formatCentsRm(totalCents, masked = false)}"
+                        customDiffCents > 0L -> "Remaining to assign: ${TripSplitEngine.formatCentsRm(customDiffCents, masked = false)}"
+                        else -> "Over total by: ${TripSplitEngine.formatCentsRm(abs(customDiffCents), masked = false)}"
+                    }
+                    val statusFg = when {
+                        totalCents <= 0L -> colors.textSecondary
+                        customDiffCents == 0L -> colors.success
+                        else -> colors.warning
+                    }
                     Text(
-                        text = "Select at least 1 person to share this expense.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.danger
+                        text = statusMsg,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = statusFg,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
-            }
-        } else {
-            // Custom Cent-Exact Amounts Mode
-            Surface(
-                shape = RoundedCornerShape(SpendRadius.sm),
-                color = when {
-                    totalCents <= 0L -> colors.surfaceSubtle
-                    customDiffCents == 0L -> colors.successContainer
-                    else -> colors.warningContainer
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val statusMsg = when {
-                    totalCents <= 0L -> "Enter the expense total above first"
-                    customDiffCents == 0L -> "Exact match! Shares add up to ${TripSplitEngine.formatCentsRm(totalCents, masked = false)}"
-                    customDiffCents > 0L -> "Remaining to assign: ${TripSplitEngine.formatCentsRm(customDiffCents, masked = false)}"
-                    else -> "Over total by: ${TripSplitEngine.formatCentsRm(abs(customDiffCents), masked = false)}"
-                }
-                val statusFg = when {
-                    totalCents <= 0L -> colors.textSecondary
-                    customDiffCents == 0L -> colors.success
-                    else -> colors.warning
-                }
-                Text(
-                    text = statusMsg,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = statusFg,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                participants.forEach { p ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(0.9f)) {
-                            Text(
-                                text = p.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary
-                            )
-                            if (totalCents > 0L && customDiffCents != 0L) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    participants.forEach { p ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(0.9f)) {
                                 Text(
-                                    text = "Fill left",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.brandPrimary,
-                                    modifier = Modifier.clickable {
-                                        val othersSum = participants
-                                            .filter { it.uid != p.uid }
-                                            .sumOf { parseRmInputToCents(customInputMap[it.uid].orEmpty()) }
-                                        val leftover = (totalCents - othersSum).coerceAtLeast(0L)
-                                        customInputMap[p.uid] = if (leftover > 0L) formatCentsPlainInput(leftover) else ""
-                                    }
+                                    text = p.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary
                                 )
+                                if (totalCents > 0L && customDiffCents != 0L) {
+                                    Text(
+                                        text = "Fill left",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.brandPrimary,
+                                        modifier = Modifier.clickable {
+                                            val othersSum = participants
+                                                .filter { it.uid != p.uid }
+                                                .sumOf { parseRmInputToCents(customInputMap[it.uid].orEmpty()) }
+                                            val leftover = (totalCents - othersSum).coerceAtLeast(0L)
+                                            customInputMap[p.uid] = if (leftover > 0L) formatCentsPlainInput(leftover) else ""
+                                        }
+                                    )
+                                }
                             }
-                        }
 
-                        OutlinedTextField(
-                            value = customInputMap[p.uid].orEmpty(),
-                            onValueChange = { raw ->
-                                customInputMap[p.uid] = sanitizeMoneyDecimalInput(raw)
-                            },
-                            prefix = { Text("RM ") },
-                            placeholder = { Text("0.00") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(SpendRadius.sm),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1.1f)
-                        )
+                            OutlinedTextField(
+                                value = customInputMap[p.uid].orEmpty(),
+                                onValueChange = { raw ->
+                                    customInputMap[p.uid] = sanitizeMoneyDecimalInput(raw)
+                                },
+                                prefix = { Text("RM ") },
+                                placeholder = { Text("0.00") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(SpendRadius.sm),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1.1f)
+                            )
+                        }
                     }
                 }
             }
