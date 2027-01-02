@@ -29,8 +29,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -655,6 +657,31 @@ fun SettingsScreen(
                         versionCode = versionCode
                     )
                 }
+
+                item(key = "settings_signature_footer") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${AppBrand.NAME} • ${AppBrand.SINCE}",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = AppBrand.AUTHOR,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
         }
     }
@@ -812,32 +839,37 @@ private fun SettingsHeroOverviewCard(
                 onHeroBackground = true
             )
 
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = SpendIcons.Settings,
-                    contentDescription = null,
-                    tint = colors.onHeroPrimary,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
+            KiraKiraLogoBadge(
+                size = 44.dp,
+                cornerRadius = 13.dp,
+                borderOnHero = true
+            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = AppBrand.NAME,
+                style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 1.4.sp),
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.onHeroPrimary
+            )
+            Text(
+                text = AppBrand.SINCE,
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp),
+                color = colors.onHeroSecondary,
+                modifier = Modifier.padding(bottom = 3.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+
         Text(
-            text = "My Spend Tracker",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = colors.onHeroPrimary
-        )
-        Text(
-            text = "100% On-Device Personal Finance & Payment Detection",
+            text = "${AppBrand.AUTHOR} • Private On-Device Finance",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onHeroSecondary
         )
@@ -1178,33 +1210,50 @@ private fun AboutApplicationSectionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.accentLavender),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = SpendIcons.Info,
-                    contentDescription = null,
-                    tint = colors.brandPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            KiraKiraLogoBadge(
+                size = 52.dp,
+                cornerRadius = 15.dp
+            )
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        text = AppBrand.NAME,
+                        style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 1.2.sp),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(SpendRadius.pill),
+                        color = colors.accentLavender
+                    ) {
+                        Text(
+                            text = AppBrand.SINCE,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
                 Text(
-                    text = "My Spend Tracker",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
+                    text = AppBrand.AUTHOR,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.brandSecondary
                 )
+
                 Text(
                     text = "Version $versionName (Build $versionCode)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.brandPrimary,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
                 )
             }
         }
@@ -1221,10 +1270,12 @@ private fun AboutApplicationSectionCard(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                AboutInfoRow("Created By", AppBrand.CREATOR_NAME)
+                AboutInfoRow("Established", "Since 2027")
                 AboutInfoRow("Package", "com.personal.spendtracker", monospace = true)
                 AboutInfoRow("Database Schema", "SQLite Local Vault • v5")
                 AboutInfoRow("Backup & CSV", "JSON Merge v1 • CSV Standard")
-                AboutInfoRow("Privacy Model", "100% Offline • No Cloud or Ads")
+                AboutInfoRow("Privacy Model", "Offline On-Device • No Cloud or Ads")
                 AboutInfoRow("SMS Protection", "RM0 Bills Only • OTPs Excluded")
             }
         }
