@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,12 +36,14 @@ import java.util.Locale
 
 enum class AppTab(val label: String) {
     HOME("Home"),
+    TRAVEL("Travel"),
     REPORTS("Reports"),
-    NOTIFICATIONS("Notifications"),
+    NOTIFICATIONS("Alerts"),
     SETTINGS("Settings");
 
     fun icon(): ImageVector = when (this) {
         HOME -> SpendIcons.Home
+        TRAVEL -> SpendIcons.Plane
         REPORTS -> SpendIcons.BarChart
         NOTIFICATIONS -> SpendIcons.Bell
         SETTINGS -> SpendIcons.Settings
@@ -60,12 +63,13 @@ private fun isPostNotificationGranted(context: Context): Boolean {
 }
 
 /**
- * Modern 4-Tab Fintech Bottom Navigation Bar (Home, Reports, Notifications, Settings).
+ * Modern 5-Tab Fintech Bottom Navigation Bar (Home, Travel, Reports, Alerts, Settings).
  */
 @Composable
 fun FintechBottomNavBar(
     selectedTab: AppTab,
     unreadNotifications: Int,
+    hasActiveTrip: Boolean,
     onSelectTab: (AppTab) -> Unit
 ) {
     val colors = SpendTheme.colors
@@ -88,7 +92,7 @@ fun FintechBottomNavBar(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .height(66.dp)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AppTab.values().forEach { tab ->
@@ -118,7 +122,7 @@ fun FintechBottomNavBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(56.dp)
+                                .width(48.dp)
                                 .height(30.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -137,13 +141,27 @@ fun FintechBottomNavBar(
                                 )
                             }
 
+                            if (tab == AppTab.TRAVEL && hasActiveTrip) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-3).dp, y = (-1).dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceCard)
+                                        .padding(1.5.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.success)
+                                )
+                            }
+
                             if (tab == AppTab.NOTIFICATIONS && unreadNotifications > 0) {
                                 Surface(
                                     shape = RoundedCornerShape(SpendRadius.pill),
                                     color = colors.dangerSolid,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .offset(x = (-2).dp, y = (-2).dp)
+                                        .offset(x = (-1).dp, y = (-2).dp)
                                 ) {
                                     Text(
                                         text = if (unreadNotifications > 9) {
@@ -178,8 +196,8 @@ fun FintechBottomNavBar(
 }
 
 /**
- * Root Application Shell hosting the 4 Bottom Navigation tabs, persistent (+) FAB,
- * and shared modal workflows.
+ * Root Application Shell hosting the 5 Bottom Navigation tabs, persistent (+) FAB,
+ * Travel Mode state, and shared modal workflows.
  */
 @Composable
 fun AppNavigationShell(
@@ -204,6 +222,7 @@ fun AppNavigationShell(
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
 
     var expenses by remember { mutableStateOf(db.getAll()) }
+    var trips by remember { mutableStateOf(db.getTrips()) }
     var categories by remember { mutableStateOf(db.getCategories()) }
     var creditCards by remember { mutableStateOf(CardAccountsRegistry.getCards(context)) }
 
@@ -215,6 +234,7 @@ fun AppNavigationShell(
     var notifPermOn by remember { mutableStateOf(isPostNotificationGranted(context)) }
 
     var showAddTransaction by remember { mutableStateOf(false) }
+    var addTransactionDefaultTripId by remember { mutableStateOf<Long?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
     var showManageCardsSheet by remember { mutableStateOf(false) }
@@ -226,6 +246,7 @@ fun AppNavigationShell(
     var pendingDeleteExpense by remember { mutableStateOf<Expense?>(null) }
     var pickingCardExpense by remember { mutableStateOf<Expense?>(null) }
     var quickCategorizeExpense by remember { mutableStateOf<Expense?>(null) }
+    var movingTripExpense by remember { mutableStateOf<Expense?>(null) }
 
     BackHandler(enabled = selectedTab != AppTab.HOME) {
         selectedTab = AppTab.HOME
@@ -267,6 +288,7 @@ fun AppNavigationShell(
 
     LaunchedEffect(resumeTick, LiveSync.revision, CardAccountsRegistry.revision) {
         expenses = db.getAll()
+        trips = db.getTrips()
         categories = db.getCategories()
         creditCards = CardAccountsRegistry.getCards(context)
         if (selectedFilter != "All" && categories.none { it.name.equals(selectedFilter, true) }) {
@@ -294,6 +316,7 @@ fun AppNavigationShell(
         )
     }
 
+    val activeTrip = remember(trips) { trips.firstOrNull { it.isActive } }
     val currentMonth = remember(resumeTick) { YearMonth.now() }
     val month = monthOffset?.let { currentMonth.plusMonths(it.toLong()) }
     val unreadNotifications = AppNotificationCenter.unreadCount
@@ -314,7 +337,7 @@ fun AppNavigationShell(
     val availablePaymentMethods = remember(expenses, creditCards) {
         val merged = LinkedHashSet<String>()
         buildPaymentMethodOptions(creditCards).forEach { merged.add(it) }
-        expenses.forEach { exp ->
+        expenses.filter { !it.isTripRecord }.forEach { exp ->
             val resolved = exp.resolvedPaymentMethod().trim()
             if (resolved.isNotBlank() &&
                 !resolved.equals("Pick Card", ignoreCase = true) &&
@@ -326,8 +349,9 @@ fun AppNavigationShell(
         merged.toList()
     }
 
+    // Everyday-only transactions for Reports & Monthly Category Budgets
     val chartTransactions = remember(expenses, creditCards) {
-        expenses.filter { it.isIncome || it.isSpendingRecord(creditCards) }
+        expenses.filter { !it.isTripRecord && (it.isIncome || it.isEverydaySpendingRecord(creditCards)) }
     }
 
     fun handleCardsListUpdated() {
@@ -338,7 +362,7 @@ fun AppNavigationShell(
             !activeMethod.equals(ACCOUNT_FILTER_TOTAL_CARD_AND_QR, ignoreCase = true) &&
             !activeMethod.equals(CardAccountsRegistry.SAVINGS_QR_ACCOUNT, ignoreCase = true) &&
             updatedCards.none { it.name.equals(activeMethod, ignoreCase = true) } &&
-            expenses.none { it.resolvedPaymentMethod().equals(activeMethod, ignoreCase = true) }
+            expenses.none { !it.isTripRecord && it.resolvedPaymentMethod().equals(activeMethod, ignoreCase = true) }
         ) {
             filterState = filterState.copy(paymentMethod = "All")
         }
@@ -361,6 +385,7 @@ fun AppNavigationShell(
             FintechBottomNavBar(
                 selectedTab = selectedTab,
                 unreadNotifications = unreadNotifications,
+                hasActiveTrip = activeTrip != null,
                 onSelectTab = { tapped ->
                     if (tapped == selectedTab && tapped == AppTab.HOME) {
                         scope.launch { homeListState.animateScrollToItem(0) }
@@ -372,7 +397,10 @@ fun AppNavigationShell(
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { showAddTransaction = true },
+                onClick = {
+                    addTransactionDefaultTripId = null
+                    showAddTransaction = true
+                },
                 shape = RoundedCornerShape(18.dp),
                 containerColor = colors.brandPrimary,
                 contentColor = colors.onBrandPrimary
@@ -400,6 +428,7 @@ fun AppNavigationShell(
                             expenses = expenses,
                             categories = categories,
                             creditCards = creditCards,
+                            activeTrip = activeTrip,
                             filterChipNames = filterChipNames,
                             selectedFilter = selectedFilter,
                             filterState = filterState,
@@ -429,17 +458,48 @@ fun AppNavigationShell(
                                 }
                             },
                             onOpenFilterSheet = { showFilterSheet = true },
-                            onOpenAddTransaction = { showAddTransaction = true },
+                            onOpenAddTransaction = {
+                                addTransactionDefaultTripId = null
+                                showAddTransaction = true
+                            },
                             onOpenQuickCategorize = { quickCategorizeExpense = it },
                             onOpenFullEdit = { fullEditExpense = it },
                             onOpenPickCard = { pickingCardExpense = it },
+                            onOpenMoveToTrip = { movingTripExpense = it },
                             onOpenDelete = { pendingDeleteExpense = it },
                             onOpenManageCards = { showManageCardsSheet = true },
+                            onOpenTravelTab = { selectedTab = AppTab.TRAVEL },
+                            onStopActiveTrip = {
+                                if (activeTrip != null) {
+                                    db.setActiveTrip(activeTrip.id, active = false)
+                                    showMessage("Travel Mode stopped for '${activeTrip.name}'")
+                                }
+                            },
                             onOpenListener = { tabToOpen -> listenerDialogTab = tabToOpen },
                             onOpenCategories = { showCategoriesDialog = true },
                             onOpenReportsTab = { selectedTab = AppTab.REPORTS },
                             onOpenBackupRestore = { showBackupRestoreDialog = true },
                             onOpenCsvExport = { showCsvExportDialog = true }
+                        )
+                    }
+
+                    AppTab.TRAVEL -> {
+                        TravelScreen(
+                            db = db,
+                            trips = trips,
+                            allTransactions = expenses,
+                            creditCards = creditCards,
+                            onOpenAddForTrip = { targetTrip ->
+                                addTransactionDefaultTripId = targetTrip.id
+                                showAddTransaction = true
+                            },
+                            onOpenEditTransaction = { fullEditExpense = it },
+                            onOpenQuickCategorize = { quickCategorizeExpense = it },
+                            onOpenPickCard = { pickingCardExpense = it },
+                            onOpenMoveTransaction = { movingTripExpense = it },
+                            onOpenDeleteTransaction = { pendingDeleteExpense = it },
+                            onOpenManageCards = { showManageCardsSheet = true },
+                            onShowMessage = { showMessage(it) }
                         )
                     }
 
@@ -501,24 +561,38 @@ fun AppNavigationShell(
             db = db,
             categories = categories,
             allExpenses = expenses,
+            trips = trips,
             existingTransaction = null,
             defaultCategory = defaultCat,
             defaultPaymentMethod = defaultMethod,
+            defaultTripId = addTransactionDefaultTripId,
             onSaved = { saved ->
-                val savedMonth = monthOf(saved.timestamp)
-                if (monthOffset != null && month != savedMonth &&
-                    filterState.datePreset == DateRangePreset.SELECTED_PERIOD
-                ) {
-                    val monthsDiff = (savedMonth.year - currentMonth.year) * 12 +
-                        (savedMonth.monthValue - currentMonth.monthValue)
-                    monthOffset = monthsDiff
+                if (!saved.isTripRecord) {
+                    val savedMonth = monthOf(saved.timestamp)
+                    if (monthOffset != null && month != savedMonth &&
+                        filterState.datePreset == DateRangePreset.SELECTED_PERIOD
+                    ) {
+                        val monthsDiff = (savedMonth.year - currentMonth.year) * 12 +
+                            (savedMonth.monthValue - currentMonth.monthValue)
+                        monthOffset = monthsDiff
+                    }
                 }
-                if (!saved.isIncome) {
+                if (!saved.isIncome && !saved.isTripRecord) {
                     AppNotificationCenter.checkAndRecordBudgetAlert(context, db, saved.category)
                 }
-                showMessage(if (saved.isIncome) "Income saved" else "Expense saved")
+                val tripDest = saved.tripId?.let { tid -> trips.firstOrNull { it.id == tid }?.name }
+                showMessage(
+                    when {
+                        saved.isIncome -> "Income saved"
+                        tripDest != null -> "Saved to '$tripDest'"
+                        else -> "Expense saved"
+                    }
+                )
             },
-            onDismiss = { showAddTransaction = false }
+            onDismiss = {
+                showAddTransaction = false
+                addTransactionDefaultTripId = null
+            }
         )
     }
 
@@ -527,15 +601,35 @@ fun AppNavigationShell(
             db = db,
             categories = categories,
             allExpenses = expenses,
+            trips = trips,
             existingTransaction = target,
             onRequestDelete = { itemToDelete -> pendingDeleteExpense = itemToDelete },
             onSaved = { updated ->
-                if (!updated.isIncome) {
+                if (!updated.isIncome && !updated.isTripRecord) {
                     AppNotificationCenter.checkAndRecordBudgetAlert(context, db, updated.category)
                 }
                 showMessage("Transaction updated")
             },
             onDismiss = { fullEditExpense = null }
+        )
+    }
+
+    movingTripExpense?.let { target ->
+        MoveToTripDialog(
+            target = target,
+            trips = trips,
+            onSelectTrip = { chosenTripId ->
+                db.assignExpenseTrip(target.id, chosenTripId)
+                if (chosenTripId == null) {
+                    AppNotificationCenter.checkAndRecordBudgetAlert(context, db, target.category)
+                    showMessage("Moved '${target.merchant}' to Everyday Spending")
+                } else {
+                    val tripName = trips.firstOrNull { it.id == chosenTripId }?.name ?: "Trip"
+                    showMessage("Moved '${target.merchant}' to '$tripName'")
+                }
+            },
+            onCreateNewTrip = { selectedTab = AppTab.TRAVEL },
+            onDismiss = { movingTripExpense = null }
         )
     }
 
@@ -580,8 +674,9 @@ fun AppNavigationShell(
                             target.pkg
                         }
                         db.insertIfNotDuplicate(
-                            target.copy(id = 0, pkg = restorePkg),
-                            bypassDedup = true
+                            expense = target.copy(id = 0, pkg = restorePkg),
+                            bypassDedup = true,
+                            explicitEveryday = (target.tripId == null)
                         )
                     }
                 }
@@ -635,6 +730,7 @@ fun AppNavigationShell(
             creditCards = creditCards,
             onDataRestored = { _, _ ->
                 expenses = db.getAll()
+                trips = db.getTrips()
                 categories = db.getCategories()
                 creditCards = CardAccountsRegistry.getCards(context)
             },
