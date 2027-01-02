@@ -224,6 +224,12 @@ object AppNotificationCenter {
         } else {
             expense.resolvedTrackedAccount(cards) ?: expense.resolvedPaymentMethod()
         }
+        val tripSuffix = expense.tripId?.let { tid ->
+            runCatching { ExpenseDb.getInstance(context).getTripById(tid)?.name }
+                .getOrNull()
+                ?.let { " • Trip: $it" }
+        }.orEmpty()
+
         val amtText = String.format(Locale.US, "RM %.2f", expense.amount)
         val dedupKey = "tx_detected_${expense.id}"
 
@@ -232,7 +238,7 @@ object AppNotificationCenter {
             dedupKey = dedupKey,
             type = AppNotificationType.TRANSACTION,
             title = if (needsCard) "Card Payment Detected • Pick Card" else "New Transaction Detected",
-            body = "$amtText at ${expense.merchant} • ${expense.category} ($methodLabel)",
+            body = "$amtText at ${expense.merchant} • ${expense.category} ($methodLabel)$tripSuffix",
             timestamp = expense.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
             isRead = false,
             severity = if (needsCard) 1 else 0,
@@ -269,6 +275,10 @@ object AppNotificationCenter {
         if (changed) publishState()
     }
 
+    /**
+     * Evaluates 80% / 100% monthly category budget alerts strictly against Everyday Spending
+     * (`isEverydaySpendingRecord`), keeping Travel Mode expenses separate.
+     */
     fun checkAndRecordBudgetAlert(context: Context, db: ExpenseDb, category: String) {
         init(context)
         if (!budgetAlertsEnabled || category.isBlank()) return
@@ -287,7 +297,7 @@ object AppNotificationCenter {
             .filter { exp ->
                 exp.timestamp in start until end &&
                     exp.category.equals(catItem.name, ignoreCase = true) &&
-                    exp.isSpendingRecord(cards)
+                    exp.isEverydaySpendingRecord(cards)
             }
             .sumOf { it.amount }
 
@@ -306,7 +316,7 @@ object AppNotificationCenter {
                     val over = spent - catItem.budget
                     val body = String.format(
                         Locale.US,
-                        "Spent RM %.2f of RM %.2f limit for %s (over by RM %.2f).",
+                        "Spent RM %.2f of RM %.2f everyday limit for %s (over by RM %.2f).",
                         spent,
                         catItem.budget,
                         currentMonth,
@@ -332,7 +342,7 @@ object AppNotificationCenter {
                     val left = (catItem.budget - spent).coerceAtLeast(0.0)
                     val body = String.format(
                         Locale.US,
-                        "Spent RM %.2f of RM %.2f monthly budget • RM %.2f remaining.",
+                        "Spent RM %.2f of RM %.2f monthly everyday budget • RM %.2f remaining.",
                         spent,
                         catItem.budget,
                         left
@@ -349,6 +359,10 @@ object AppNotificationCenter {
                         targetAction = NotificationTargetAction.OPEN_BUDGETS,
                         forceUnreadOnInsert = true
                     ) || changed
+                }
+            } else {
+                if (mutable.removeAll { it.dedupKey == key80 || it.dedupKey == key100 }) {
+                    changed = true
                 }
             }
 
@@ -373,6 +387,9 @@ object AppNotificationCenter {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val currentMonth = YearMonth.now(zone)
+        val tripsById = runCatching {
+            ExpenseDb.getInstance(context).getTrips().associateBy { it.id }
+        }.getOrDefault(emptyMap())
 
         var changed = false
         synchronized(LOCK) {
@@ -398,6 +415,7 @@ object AppNotificationCenter {
                         } else {
                             tx.resolvedTrackedAccount(creditCards) ?: tx.resolvedPaymentMethod()
                         }
+                        val tripSuffix = tx.tripId?.let { tripsById[it]?.name }?.let { " • Trip: $it" }.orEmpty()
                         mutable.add(
                             0,
                             AppNotificationItem(
@@ -407,11 +425,12 @@ object AppNotificationCenter {
                                 title = if (needsCard) "Card Payment Detected • Pick Card" else "Transaction Detected",
                                 body = String.format(
                                     Locale.US,
-                                    "RM %.2f at %s • %s (%s)",
+                                    "RM %.2f at %s • %s (%s)%s",
                                     tx.amount,
                                     tx.merchant,
                                     tx.category,
-                                    methodLabel
+                                    methodLabel,
+                                    tripSuffix
                                 ),
                                 timestamp = tx.timestamp,
                                 isRead = !needsCard,
@@ -437,14 +456,16 @@ object AppNotificationCenter {
                         } else {
                             tx.resolvedTrackedAccount(creditCards) ?: tx.resolvedPaymentMethod()
                         }
+                        val tripSuffix = tx.tripId?.let { tripsById[it]?.name }?.let { " • Trip: $it" }.orEmpty()
                         val updatedTitle = if (needsCard) "Card Payment Detected • Pick Card" else "New Transaction Detected"
                         val updatedBody = String.format(
                             Locale.US,
-                            "RM %.2f at %s • %s (%s)",
+                            "RM %.2f at %s • %s (%s)%s",
                             tx.amount,
                             tx.merchant,
                             tx.category,
-                            methodLabel
+                            methodLabel,
+                            tripSuffix
                         )
                         val updatedTarget = if (needsCard) NotificationTargetAction.PICK_CARD else NotificationTargetAction.OPEN_TRANSACTION
                         val updatedSeverity = if (needsCard) 1 else 0
@@ -467,8 +488,9 @@ object AppNotificationCenter {
             }
 
             if (budgetAlertsEnabled) {
-                val monthExpenses = allTransactions.filter {
-                    monthOf(it.timestamp) == currentMonth && it.isSpendingRecord(creditCards)
+                // Strictly filter to Everyday Spending so trip spending does not affect monthly category limits
+                val monthEverydayExpenses = allTransactions.filter {
+                    monthOf(it.timestamp) == currentMonth && it.isEverydaySpendingRecord(creditCards)
                 }
                 val activeBudgetCategories = categories.filter { it.budget > 0.0 }
                 val activeCatKeys = activeBudgetCategories.map { it.name.lowercase(Locale.US) }.toSet()
@@ -487,7 +509,7 @@ object AppNotificationCenter {
                     val catKey = cat.name.lowercase(Locale.US)
                     val key80 = "$monthPrefix80$catKey"
                     val key100 = "$monthPrefix100$catKey"
-                    val spent = monthExpenses
+                    val spent = monthEverydayExpenses
                         .filter { it.category.equals(cat.name, ignoreCase = true) }
                         .sumOf { it.amount }
                     val ratio = spent / cat.budget
@@ -499,7 +521,7 @@ object AppNotificationCenter {
                                 val over = spent - cat.budget
                                 val body = String.format(
                                     Locale.US,
-                                    "Spent RM %.2f of RM %.2f monthly budget (over by RM %.2f).",
+                                    "Spent RM %.2f of RM %.2f monthly everyday budget (over by RM %.2f).",
                                     spent,
                                     cat.budget,
                                     over
@@ -525,7 +547,7 @@ object AppNotificationCenter {
                                 val left = (cat.budget - spent).coerceAtLeast(0.0)
                                 val body = String.format(
                                     Locale.US,
-                                    "Spent RM %.2f of RM %.2f monthly budget • RM %.2f remaining.",
+                                    "Spent RM %.2f of RM %.2f monthly everyday budget • RM %.2f remaining.",
                                     spent,
                                     cat.budget,
                                     left
@@ -586,7 +608,7 @@ object AppNotificationCenter {
                     }
                     if (dueKey !in dismissedKeys) {
                         val dateText = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date(lastBackupAt))
-                        val fileLabel = BackupPreferences.lastBackupFileName.ifBlank { "spend-backup.json" }
+                        val fileLabel = BackupPreferences.lastBackupFileName.ifBlank { "kirakira-backup.json" }
                         changed = upsertLocked(
                             list = mutable,
                             dedupKey = dueKey,
@@ -1116,7 +1138,7 @@ fun NotificationCentreScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Detected spend, budget alerts & reminders",
+                            text = "Detected spend, everyday budgets & reminders",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -1757,7 +1779,7 @@ private fun EmptyNotificationsCard(
                     NotificationFilterTab.UNREAD ->
                         "You're all caught up on recent payment detections, budgets, and backup reminders."
                     NotificationFilterTab.BUDGET ->
-                        "Alerts appear here automatically when monthly category spending reaches 80% or 100%."
+                        "Alerts appear here automatically when monthly everyday category spending reaches 80% or 100%."
                     NotificationFilterTab.BACKUP ->
                         "Your backup status looks healthy. Periodic backup reminders appear here when due."
                     else ->
