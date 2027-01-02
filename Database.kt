@@ -637,7 +637,7 @@ data class CategoryItem(
     val colorHex: String = ""
 )
 
-class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 6) {
+class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 7) {
 
     private val appContext: Context = context.applicationContext
 
@@ -684,6 +684,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         seedExtendedCategories(db)
         addVersion5Schema(db)
         addVersion6Schema(db)
+        addVersion7Schema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -697,6 +698,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         if (oldVersion < 4) addVersion4Schema(db)
         if (oldVersion < 5) addVersion5Schema(db)
         if (oldVersion < 6) addVersion6Schema(db)
+        if (oldVersion < 7) addVersion7Schema(db)
     }
 
     private fun addVersion3Tables(db: SQLiteDatabase) {
@@ -763,6 +765,65 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_trip_id ON expenses(trip_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_trips_active ON trips(is_active)")
+    }
+
+    private fun addVersion7Schema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trip_members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL UNIQUE,
+                trip_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trip_expense_splits (
+                expense_id INTEGER PRIMARY KEY,
+                split_mode TEXT NOT NULL DEFAULT 'EQUAL',
+                shares_json TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trip_friend_expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL UNIQUE,
+                trip_id INTEGER NOT NULL,
+                paid_by_member_uid TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'Other',
+                amount_cents INTEGER NOT NULL,
+                foreign_amount REAL NOT NULL DEFAULT 0,
+                foreign_currency TEXT NOT NULL DEFAULT '',
+                exchange_rate REAL NOT NULL DEFAULT 0,
+                split_mode TEXT NOT NULL DEFAULT 'EQUAL',
+                shares_json TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                notes TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trip_settlements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uid TEXT NOT NULL UNIQUE,
+                trip_id INTEGER NOT NULL,
+                from_member_uid TEXT NOT NULL,
+                to_member_uid TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                timestamp INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_trip_members_trip_id ON trip_members(trip_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_trip_friend_expenses_trip_id ON trip_friend_expenses(trip_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_trip_settlements_trip_id ON trip_settlements(trip_id)")
     }
 
     private fun seedExtendedCategories(db: SQLiteDatabase) {
@@ -1024,8 +1085,10 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     /**
-     * Deletes a trip without deleting its records; moves all linked records to Everyday Spending
-     * while preserving each record's RM amount and any stored foreign currency metadata.
+     * Deletes a trip without deleting your personal ("Me"-paid) records:
+     * moves all linked personal records to Everyday Spending while removing trip-only group
+     * tables (members, split overrides, friend-paid entries, and settlements) so friend-paid
+     * expenses never leak into personal everyday records.
      */
     fun deleteTripAndDetachRecords(tripId: Long): Int = synchronized(DB_LOCK) {
         if (tripId <= 0L) return 0
@@ -1033,8 +1096,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         var movedCount = 0
         db.beginTransaction()
         try {
+            db.execSQL(
+                "DELETE FROM trip_expense_splits WHERE expense_id IN (SELECT id FROM expenses WHERE trip_id = ?)",
+                arrayOf(tripId)
+            )
             val detachCv = ContentValues().apply { putNull("trip_id") }
             movedCount = db.update("expenses", detachCv, "trip_id = ?", arrayOf(tripId.toString()))
+            db.delete("trip_friend_expenses", "trip_id = ?", arrayOf(tripId.toString()))
+            db.delete("trip_settlements", "trip_id = ?", arrayOf(tripId.toString()))
+            db.delete("trip_members", "trip_id = ?", arrayOf(tripId.toString()))
             db.delete("trips", "id = ?", arrayOf(tripId.toString()))
             db.setTransactionSuccessful()
         } finally {
@@ -1045,18 +1115,636 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     /**
-     * Moves a transaction into a trip (`tripId > 0`) or out to Everyday Spending (`tripId == null`),
-     * preserving any stored foreign currency metadata on the record.
+     * Moves a personal transaction into a trip (`tripId > 0`) or out to Everyday Spending (`tripId == null`).
+     * Clears any group split tied to the old trip so stale friend references never carry across trips or Everyday.
      */
     fun assignExpenseTrip(expenseId: Long, tripId: Long?) = synchronized(DB_LOCK) {
         if (expenseId <= 0L) return
-        val cv = ContentValues()
-        if (tripId != null && tripId > 0L) {
-            cv.put("trip_id", tripId)
-        } else {
-            cv.putNull("trip_id")
+        val existing = getExpenseById(expenseId)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (existing?.tripId != tripId) {
+                db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
+            }
+            val cv = ContentValues()
+            if (tripId != null && tripId > 0L) {
+                cv.put("trip_id", tripId)
+            } else {
+                cv.putNull("trip_id")
+            }
+            db.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        writableDatabase.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+        LiveSync.notifyDbChanged()
+    }
+
+    // -------------------------------------------------------------------------
+    // Travel Mode Group Splitting: Friends, Me-Splits, Friend-Paid & Settlements
+    // -------------------------------------------------------------------------
+
+    fun getAllTripMembers(): List<TripMember> {
+        val list = mutableListOf<TripMember>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, trip_id, name, created_at
+            FROM trip_members
+            ORDER BY LOWER(name) ASC, id ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    TripMember(
+                        id = c.getLong(0),
+                        uid = c.getString(1),
+                        tripId = c.getLong(2),
+                        name = c.getString(3),
+                        createdAt = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getTripMembers(tripId: Long): List<TripMember> {
+        if (tripId <= 0L) return emptyList()
+        val list = mutableListOf<TripMember>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, trip_id, name, created_at
+            FROM trip_members
+            WHERE trip_id = ?
+            ORDER BY LOWER(name) ASC, id ASC
+            """.trimIndent(),
+            arrayOf(tripId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    TripMember(
+                        id = c.getLong(0),
+                        uid = c.getString(1),
+                        tripId = c.getLong(2),
+                        name = c.getString(3),
+                        createdAt = c.getLong(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun addTripMember(tripId: Long, rawName: String): Pair<CategorySaveResult, TripMember?> = synchronized(DB_LOCK) {
+        if (tripId <= 0L) return CategorySaveResult.INVALID_NAME to null
+        val cleanName = rawName.trim().replace(Regex("""\s+"""), " ")
+        if (cleanName.isBlank()) return CategorySaveResult.INVALID_NAME to null
+        if (cleanName.equals(TripSplitEngine.ME_NAME, ignoreCase = true) ||
+            cleanName.equals(TripSplitEngine.ME_UID, ignoreCase = true)
+        ) {
+            return CategorySaveResult.DUPLICATE_NAME to null
+        }
+
+        val db = writableDatabase
+        val exists = db.rawQuery(
+            "SELECT id FROM trip_members WHERE trip_id = ? AND name = ? COLLATE NOCASE LIMIT 1",
+            arrayOf(tripId.toString(), cleanName)
+        ).use { it.moveToFirst() }
+        if (exists) return CategorySaveResult.DUPLICATE_NAME to null
+
+        val uid = "mbr_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("uid", uid)
+            put("trip_id", tripId)
+            put("name", cleanName)
+            put("created_at", now)
+        }
+        val rowId = db.insert("trip_members", null, cv)
+        return if (rowId > 0L) {
+            LiveSync.notifyDbChanged()
+            CategorySaveResult.SUCCESS to TripMember(
+                id = rowId,
+                uid = uid,
+                tripId = tripId,
+                name = cleanName,
+                createdAt = now
+            )
+        } else {
+            CategorySaveResult.DUPLICATE_NAME to null
+        }
+    }
+
+    /**
+     * Removes a friend from a trip ONLY when they have zero expenses, zero split shares,
+     * zero settlements, and zero net balance on the trip; otherwise blocks with a clear message.
+     */
+    fun removeTripMemberIfUnused(tripId: Long, memberUid: String): FriendRemovalResult = synchronized(DB_LOCK) {
+        val cleanUid = memberUid.trim()
+        if (tripId <= 0L || cleanUid.isBlank() || cleanUid == TripSplitEngine.ME_UID) {
+            return FriendRemovalResult.Blocked("'Me' is always included on every trip.")
+        }
+
+        val member = getTripMembers(tripId).firstOrNull { it.uid == cleanUid }
+            ?: return FriendRemovalResult.Removed
+
+        val friendExpenses = getTripFriendExpenses(tripId)
+        val paidFriendCount = friendExpenses.count { it.paidByMemberUid == cleanUid }
+        val sharedInFriendCount = friendExpenses.count { (it.sharesCents[cleanUid] ?: 0L) > 0L }
+
+        val meTripExpenses = getAll().filter { it.tripId == tripId && !it.isIncome }
+        val meSplits = getTripExpenseSplitsForTrip(tripId)
+        val sharedInMeCount = meTripExpenses.count { exp ->
+            val split = meSplits[exp.id] ?: return@count false
+            (split.sharesCents[cleanUid] ?: 0L) > 0L
+        }
+
+        val settlements = getTripSettlements(tripId)
+        val settlementCount = settlements.count {
+            it.fromMemberUid == cleanUid || it.toMemberUid == cleanUid
+        }
+
+        val summary = TripSplitEngine.computeTripSummary(
+            members = getTripMembers(tripId),
+            meSpendingExpenses = meTripExpenses.filter { it.isSpendingRecord() },
+            meExpenseSplits = meSplits,
+            friendExpenses = friendExpenses,
+            settlements = settlements
+        )
+        val netBalanceCents = summary.balances.firstOrNull { it.uid == cleanUid }?.netBalanceCents ?: 0L
+
+        val reasons = mutableListOf<String>()
+        if (paidFriendCount > 0) {
+            reasons.add("paid for $paidFriendCount ${if (paidFriendCount == 1) "expense" else "expenses"}")
+        }
+        val totalSharedCount = sharedInMeCount + sharedInFriendCount
+        if (totalSharedCount > 0) {
+            reasons.add("shares $totalSharedCount split ${if (totalSharedCount == 1) "expense" else "expenses"}")
+        }
+        if (settlementCount > 0) {
+            reasons.add("has $settlementCount recorded ${if (settlementCount == 1) "settlement" else "settlements"}")
+        }
+        if (netBalanceCents != 0L && reasons.isEmpty()) {
+            reasons.add("has an unsettled balance of ${TripSplitEngine.formatCentsRm(abs(netBalanceCents), masked = false)}")
+        }
+
+        if (reasons.isNotEmpty()) {
+            return FriendRemovalResult.Blocked(
+                "Cannot remove ${member.name} because ${member.name} ${reasons.joinToString(", ")}. Remove or reassign those splits/settlements first."
+            )
+        }
+
+        writableDatabase.delete(
+            "trip_members",
+            "trip_id = ? AND uid = ?",
+            arrayOf(tripId.toString(), cleanUid)
+        )
+        LiveSync.notifyDbChanged()
+        return FriendRemovalResult.Removed
+    }
+
+    fun getAllTripExpenseSplits(): Map<Long, TripExpenseSplit> {
+        val map = mutableMapOf<Long, TripExpenseSplit>()
+        readableDatabase.rawQuery(
+            "SELECT expense_id, split_mode, shares_json FROM trip_expense_splits",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val expId = c.getLong(0)
+                val mode = SplitMode.fromDb(c.getString(1))
+                val shares = TripSplitEngine.parseSharesJson(c.getString(2))
+                if (shares.isNotEmpty()) {
+                    map[expId] = TripExpenseSplit(
+                        expenseId = expId,
+                        splitMode = mode,
+                        sharesCents = shares
+                    )
+                }
+            }
+        }
+        return map
+    }
+
+    fun getTripExpenseSplitsForTrip(tripId: Long): Map<Long, TripExpenseSplit> {
+        if (tripId <= 0L) return emptyMap()
+        val map = mutableMapOf<Long, TripExpenseSplit>()
+        readableDatabase.rawQuery(
+            """
+            SELECT s.expense_id, s.split_mode, s.shares_json
+            FROM trip_expense_splits s
+            INNER JOIN expenses e ON e.id = s.expense_id
+            WHERE e.trip_id = ?
+            """.trimIndent(),
+            arrayOf(tripId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val expId = c.getLong(0)
+                val mode = SplitMode.fromDb(c.getString(1))
+                val shares = TripSplitEngine.parseSharesJson(c.getString(2))
+                if (shares.isNotEmpty()) {
+                    map[expId] = TripExpenseSplit(
+                        expenseId = expId,
+                        splitMode = mode,
+                        sharesCents = shares
+                    )
+                }
+            }
+        }
+        return map
+    }
+
+    /**
+     * Saves or clears the split override on a "Me"-paid expense.
+     * If `sharesCents` is 100% Me-only (or empty), removes the override row so the record
+     * returns to the clean default ("Paid by Me, for Me only").
+     */
+    fun saveMeExpenseSplit(
+        expenseId: Long,
+        splitMode: SplitMode,
+        sharesCents: Map<String, Long>
+    ) = synchronized(DB_LOCK) {
+        if (expenseId <= 0L) return
+        val existing = getExpenseById(expenseId) ?: return
+        if (!existing.isTripRecord || existing.isIncome) return
+
+        val totalCents = TripSplitEngine.rmToCents(existing.amount)
+        val cleanShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
+
+        val db = writableDatabase
+        if (cleanShares.isEmpty() || TripSplitEngine.isMeOnlyShareMap(cleanShares, totalCents)) {
+            db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
+        } else {
+            val normalized = if (cleanShares.values.sum() == totalCents) {
+                cleanShares
+            } else {
+                TripSplitEngine.rescaleSharesToTotalCents(cleanShares, splitMode, totalCents)
+            }
+            val cv = ContentValues().apply {
+                put("expense_id", expenseId)
+                put("split_mode", splitMode.name)
+                put("shares_json", TripSplitEngine.serializeSharesJson(normalized))
+            }
+            db.insertWithOnConflict("trip_expense_splits", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        LiveSync.notifyDbChanged()
+    }
+
+    fun clearMeExpenseSplit(expenseId: Long) = synchronized(DB_LOCK) {
+        if (expenseId <= 0L) return
+        writableDatabase.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
+        LiveSync.notifyDbChanged()
+    }
+
+    fun getAllTripFriendExpenses(): List<TripFriendExpense> {
+        val list = mutableListOf<TripFriendExpense>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, trip_id, paid_by_member_uid, description, category, amount_cents,
+                   foreign_amount, foreign_currency, exchange_rate, split_mode, shares_json, timestamp, notes
+            FROM trip_friend_expenses
+            ORDER BY timestamp DESC, id DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(readFriendExpenseRow(c))
+            }
+        }
+        return list
+    }
+
+    fun getTripFriendExpenses(tripId: Long): List<TripFriendExpense> {
+        if (tripId <= 0L) return emptyList()
+        val list = mutableListOf<TripFriendExpense>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, trip_id, paid_by_member_uid, description, category, amount_cents,
+                   foreign_amount, foreign_currency, exchange_rate, split_mode, shares_json, timestamp, notes
+            FROM trip_friend_expenses
+            WHERE trip_id = ?
+            ORDER BY timestamp DESC, id DESC
+            """.trimIndent(),
+            arrayOf(tripId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(readFriendExpenseRow(c))
+            }
+        }
+        return list
+    }
+
+    private fun readFriendExpenseRow(c: android.database.Cursor): TripFriendExpense {
+        return TripFriendExpense(
+            id = c.getLong(0),
+            uid = c.getString(1),
+            tripId = c.getLong(2),
+            paidByMemberUid = c.getString(3),
+            description = c.getString(4),
+            category = c.getString(5) ?: "Other",
+            amountCents = c.getLong(6),
+            foreignAmount = c.getDouble(7),
+            foreignCurrency = c.getString(8) ?: "",
+            exchangeRate = c.getDouble(9),
+            splitMode = SplitMode.fromDb(c.getString(10)),
+            sharesCents = TripSplitEngine.parseSharesJson(c.getString(11)),
+            timestamp = c.getLong(12),
+            notes = c.getString(13) ?: ""
+        )
+    }
+
+    fun saveTripFriendExpense(
+        existingId: Long = 0L,
+        tripId: Long,
+        paidByMemberUid: String,
+        description: String,
+        category: String,
+        amountCents: Long,
+        foreignAmount: Double = 0.0,
+        foreignCurrency: String = "",
+        exchangeRate: Double = 0.0,
+        splitMode: SplitMode,
+        sharesCents: Map<String, Long>,
+        timestamp: Long,
+        notes: String = ""
+    ): TripFriendExpense? = synchronized(DB_LOCK) {
+        val cleanPayer = paidByMemberUid.trim()
+        if (tripId <= 0L || amountCents <= 0L || cleanPayer.isBlank() || cleanPayer == TripSplitEngine.ME_UID) {
+            return null
+        }
+
+        val db = writableDatabase
+        val cleanDesc = description.trim().ifBlank { "Group Expense" }
+        val canonicalCat = ensureCategorySaved(db, category)
+        val cleanNotes = notes.trim()
+
+        val hasCompleteFx = foreignAmount > 0.0 && foreignCurrency.trim().isNotBlank() && exchangeRate > 0.0
+        val cleanFxAmt = if (hasCompleteFx) foreignAmount else 0.0
+        val cleanFxCcy = if (hasCompleteFx) foreignCurrency.trim().uppercase(Locale.US) else ""
+        val cleanFxRate = if (hasCompleteFx) exchangeRate else 0.0
+
+        val validShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
+        val normalizedShares = when {
+            validShares.isEmpty() -> mapOf(cleanPayer to amountCents)
+            validShares.values.sum() == amountCents -> validShares
+            else -> TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, amountCents)
+        }
+
+        val cv = ContentValues().apply {
+            put("trip_id", tripId)
+            put("paid_by_member_uid", cleanPayer)
+            put("description", cleanDesc)
+            put("category", canonicalCat)
+            put("amount_cents", amountCents)
+            put("foreign_amount", cleanFxAmt)
+            put("foreign_currency", cleanFxCcy)
+            put("exchange_rate", cleanFxRate)
+            put("split_mode", splitMode.name)
+            put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+            put("timestamp", timestamp)
+            put("notes", cleanNotes)
+        }
+
+        val savedId = if (existingId > 0L) {
+            db.update("trip_friend_expenses", cv, "id = ?", arrayOf(existingId.toString()))
+            existingId
+        } else {
+            val uid = "fexp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            cv.put("uid", uid)
+            db.insert("trip_friend_expenses", null, cv)
+        }
+
+        if (savedId <= 0L) return null
+        LiveSync.notifyDbChanged()
+        return getTripFriendExpenses(tripId).firstOrNull { it.id == savedId }
+    }
+
+    fun deleteTripFriendExpense(friendExpenseId: Long) = synchronized(DB_LOCK) {
+        if (friendExpenseId <= 0L) return
+        writableDatabase.delete("trip_friend_expenses", "id = ?", arrayOf(friendExpenseId.toString()))
+        LiveSync.notifyDbChanged()
+    }
+
+    /**
+     * Atomically converts an existing "Me"-paid trip expense into a Friend-paid expense,
+     * removing it from `expenses` so it no longer counts in personal records, Card/QR totals, or dedup.
+     */
+    fun convertMeExpenseToFriendPaid(
+        expenseId: Long,
+        paidByMemberUid: String,
+        splitMode: SplitMode,
+        sharesCents: Map<String, Long>
+    ): TripFriendExpense? = synchronized(DB_LOCK) {
+        val cleanPayer = paidByMemberUid.trim()
+        if (expenseId <= 0L || cleanPayer.isBlank() || cleanPayer == TripSplitEngine.ME_UID) return null
+        val existing = getExpenseById(expenseId) ?: return null
+        val tripId = existing.tripId ?: return null
+        val totalCents = TripSplitEngine.rmToCents(existing.amount)
+        if (totalCents <= 0L) return null
+
+        val validShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
+        val normalizedShares = when {
+            validShares.isEmpty() -> mapOf(cleanPayer to totalCents)
+            validShares.values.sum() == totalCents -> validShares
+            else -> TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, totalCents)
+        }
+
+        val db = writableDatabase
+        val uid = "fexp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        var newFriendExpId = -1L
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("uid", uid)
+                put("trip_id", tripId)
+                put("paid_by_member_uid", cleanPayer)
+                put("description", existing.merchant)
+                put("category", ensureCategorySaved(db, existing.category))
+                put("amount_cents", totalCents)
+                put("foreign_amount", existing.foreignAmount)
+                put("foreign_currency", existing.foreignCurrency)
+                put("exchange_rate", existing.exchangeRate)
+                put("split_mode", splitMode.name)
+                put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+                put("timestamp", existing.timestamp)
+                put("notes", existing.notes)
+            }
+            newFriendExpId = db.insert("trip_friend_expenses", null, cv)
+            if (newFriendExpId > 0L) {
+                db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
+                db.delete("expenses", "id = ?", arrayOf(expenseId.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (newFriendExpId <= 0L) return null
+        LiveSync.notifyDbChanged()
+        return getTripFriendExpenses(tripId).firstOrNull { it.id == newFriendExpId }
+    }
+
+    /**
+     * Atomically converts an existing Friend-paid trip expense to "Paid by Me",
+     * inserting it into `expenses` under `trip_id` and attaching any multi-person split.
+     */
+    fun convertFriendExpenseToMePaid(
+        friendExpenseId: Long,
+        paymentMethod: String,
+        splitMode: SplitMode,
+        sharesCents: Map<String, Long>
+    ): Expense? = synchronized(DB_LOCK) {
+        if (friendExpenseId <= 0L) return null
+        val fExp = getAllTripFriendExpenses().firstOrNull { it.id == friendExpenseId } ?: return null
+        val totalCents = fExp.amountCents
+        if (totalCents <= 0L) return null
+
+        val cleanMethod = paymentMethod.trim().ifBlank { "Manual" }
+        val amountRm = TripSplitEngine.centsToRm(totalCents)
+        val validShares = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
+        val normalizedShares = when {
+            validShares.isEmpty() -> mapOf(TripSplitEngine.ME_UID to totalCents)
+            validShares.values.sum() == totalCents -> validShares
+            else -> TripSplitEngine.rescaleSharesToTotalCents(validShares, splitMode, totalCents)
+        }
+
+        val db = writableDatabase
+        var createdExpId = -1L
+        db.beginTransaction()
+        try {
+            val canonicalCat = ensureCategorySaved(db, fExp.category)
+            val expCv = ContentValues().apply {
+                put("amount", amountRm)
+                put("merchant", fExp.description)
+                put("source", "Manual ($cleanMethod)")
+                put("pkg", "manual")
+                put("timestamp", fExp.timestamp)
+                put("category", canonicalCat)
+                put("is_income", 0)
+                put("payment_method", cleanMethod)
+                put("notes", fExp.notes)
+                put("trip_id", fExp.tripId)
+                put("foreign_amount", fExp.foreignAmount)
+                put("foreign_currency", fExp.foreignCurrency)
+                put("exchange_rate", fExp.exchangeRate)
+            }
+            createdExpId = db.insert("expenses", null, expCv)
+            if (createdExpId > 0L) {
+                if (!TripSplitEngine.isMeOnlyShareMap(normalizedShares, totalCents)) {
+                    val splitCv = ContentValues().apply {
+                        put("expense_id", createdExpId)
+                        put("split_mode", splitMode.name)
+                        put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+                    }
+                    db.insertWithOnConflict("trip_expense_splits", null, splitCv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.delete("trip_friend_expenses", "id = ?", arrayOf(friendExpenseId.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        if (createdExpId <= 0L) return null
+        LiveSync.notifyDbChanged()
+        return getExpenseById(createdExpId)
+    }
+
+    fun getAllTripSettlements(): List<TripSettlement> {
+        val list = mutableListOf<TripSettlement>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, trip_id, from_member_uid, to_member_uid, amount_cents, timestamp
+            FROM trip_settlements
+            ORDER BY timestamp DESC, id DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    TripSettlement(
+                        id = c.getLong(0),
+                        uid = c.getString(1),
+                        tripId = c.getLong(2),
+                        fromMemberUid = c.getString(3),
+                        toMemberUid = c.getString(4),
+                        amountCents = c.getLong(5),
+                        timestamp = c.getLong(6)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getTripSettlements(tripId: Long): List<TripSettlement> {
+        if (tripId <= 0L) return emptyList()
+        val list = mutableListOf<TripSettlement>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, uid, trip_id, from_member_uid, to_member_uid, amount_cents, timestamp
+            FROM trip_settlements
+            WHERE trip_id = ?
+            ORDER BY timestamp DESC, id DESC
+            """.trimIndent(),
+            arrayOf(tripId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    TripSettlement(
+                        id = c.getLong(0),
+                        uid = c.getString(1),
+                        tripId = c.getLong(2),
+                        fromMemberUid = c.getString(3),
+                        toMemberUid = c.getString(4),
+                        amountCents = c.getLong(5),
+                        timestamp = c.getLong(6)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun recordTripSettlement(
+        tripId: Long,
+        fromMemberUid: String,
+        toMemberUid: String,
+        amountCents: Long,
+        timestamp: Long = System.currentTimeMillis()
+    ): TripSettlement? = synchronized(DB_LOCK) {
+        val cleanFrom = fromMemberUid.trim()
+        val cleanTo = toMemberUid.trim()
+        if (tripId <= 0L || amountCents <= 0L || cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom == cleanTo) {
+            return null
+        }
+
+        val uid = "stl_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val cv = ContentValues().apply {
+            put("uid", uid)
+            put("trip_id", tripId)
+            put("from_member_uid", cleanFrom)
+            put("to_member_uid", cleanTo)
+            put("amount_cents", amountCents)
+            put("timestamp", timestamp)
+        }
+        val rowId = writableDatabase.insert("trip_settlements", null, cv)
+        if (rowId <= 0L) return null
+        LiveSync.notifyDbChanged()
+        return TripSettlement(
+            id = rowId,
+            uid = uid,
+            tripId = tripId,
+            fromMemberUid = cleanFrom,
+            toMemberUid = cleanTo,
+            amountCents = amountCents,
+            timestamp = timestamp
+        )
+    }
+
+    fun deleteTripSettlement(settlementId: Long) = synchronized(DB_LOCK) {
+        if (settlementId <= 0L) return
+        writableDatabase.delete("trip_settlements", "id = ?", arrayOf(settlementId.toString()))
         LiveSync.notifyDbChanged()
     }
 
@@ -1065,12 +1753,44 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     // -------------------------------------------------------------------------
 
     fun updateExpense(expenseId: Long, amount: Double, merchant: String) = synchronized(DB_LOCK) {
-        val cv = ContentValues().apply {
-            put("amount", amount)
-            put("merchant", merchant)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("amount", amount)
+                put("merchant", merchant)
+            }
+            db.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+            rescaleExistingSplitLocked(db, expenseId, amount)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        writableDatabase.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
         LiveSync.notifyDbChanged()
+    }
+
+    private fun rescaleExistingSplitLocked(db: SQLiteDatabase, expenseId: Long, newAmountRm: Double) {
+        val existingSplit = db.rawQuery(
+            "SELECT split_mode, shares_json FROM trip_expense_splits WHERE expense_id = ? LIMIT 1",
+            arrayOf(expenseId.toString())
+        ).use { c ->
+            if (c.moveToFirst()) {
+                SplitMode.fromDb(c.getString(0)) to TripSplitEngine.parseSharesJson(c.getString(1))
+            } else null
+        } ?: return
+
+        val (mode, oldShares) = existingSplit
+        val newTotalCents = TripSplitEngine.rmToCents(newAmountRm)
+        val rescaled = TripSplitEngine.rescaleSharesToTotalCents(oldShares, mode, newTotalCents)
+        if (TripSplitEngine.isMeOnlyShareMap(rescaled, newTotalCents)) {
+            db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
+        } else {
+            val cv = ContentValues().apply {
+                put("split_mode", mode.name)
+                put("shares_json", TripSplitEngine.serializeSharesJson(rescaled))
+            }
+            db.update("trip_expense_splits", cv, "expense_id = ?", arrayOf(expenseId.toString()))
+        }
     }
 
     fun assignPaymentMethod(expenseId: Long, paymentMethod: String) = synchronized(DB_LOCK) {
@@ -1147,28 +1867,42 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             existing.source
         }
 
-        val cv = ContentValues().apply {
-            put("amount", amount)
-            put("merchant", cleanMerchant)
-            put("source", updatedSource)
-            put("category", canonicalCategory)
-            put("is_income", if (isIncome) 1 else 0)
-            put("payment_method", cleanMethod)
-            put("timestamp", timestamp)
-            put("notes", cleanNotes)
-            if (cleanTripId != null) {
-                put("trip_id", cleanTripId)
-            } else {
-                putNull("trip_id")
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("amount", amount)
+                put("merchant", cleanMerchant)
+                put("source", updatedSource)
+                put("category", canonicalCategory)
+                put("is_income", if (isIncome) 1 else 0)
+                put("payment_method", cleanMethod)
+                put("timestamp", timestamp)
+                put("notes", cleanNotes)
+                if (cleanTripId != null) {
+                    put("trip_id", cleanTripId)
+                } else {
+                    putNull("trip_id")
+                }
+                put("foreign_amount", cleanFxAmount)
+                put("foreign_currency", cleanFxCurrency)
+                put("exchange_rate", cleanFxRate)
             }
-            put("foreign_amount", cleanFxAmount)
-            put("foreign_currency", cleanFxCurrency)
-            put("exchange_rate", cleanFxRate)
+            db.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
+
+            if (cleanTripId == null || existing.tripId != cleanTripId || isIncome) {
+                db.delete("trip_expense_splits", "expense_id = ?", arrayOf(expenseId.toString()))
+            } else {
+                rescaleExistingSplitLocked(db, expenseId, amount)
+            }
+
+            if (!isIncome) {
+                rememberCategory(db, cleanMerchant, canonicalCategory)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        db.update("expenses", cv, "id = ?", arrayOf(expenseId.toString()))
-        if (!isIncome) {
-            rememberCategory(db, cleanMerchant, canonicalCategory)
-        }
+
         LiveSync.notifyDbChanged()
         return getExpenseById(expenseId)
     }
@@ -1694,6 +2428,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             if (oldName != cleanNewName) {
                 val cascadeCv = ContentValues().apply { put("category", cleanNewName) }
                 db.update("expenses", cascadeCv, "category = ? COLLATE NOCASE", arrayOf(oldName))
+                db.update("trip_friend_expenses", cascadeCv, "category = ? COLLATE NOCASE", arrayOf(oldName))
                 db.update("merchant_categories", cascadeCv, "category = ? COLLATE NOCASE", arrayOf(oldName))
             }
             db.setTransactionSuccessful()
@@ -1721,6 +2456,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         try {
             val cv = ContentValues().apply { put("category", "Other") }
             db.update("expenses", cv, "category = ? COLLATE NOCASE", arrayOf(name))
+            db.update("trip_friend_expenses", cv, "category = ? COLLATE NOCASE", arrayOf(name))
             db.delete("categories", "name = ? COLLATE NOCASE", arrayOf(name))
             db.delete("merchant_categories", "category = ? COLLATE NOCASE", arrayOf(name))
             db.setTransactionSuccessful()
@@ -1747,7 +2483,11 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     "SELECT COUNT(*) FROM expenses WHERE category = ? COLLATE NOCASE",
                     arrayOf(name)
                 ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
-                if (txCount == 0) {
+                val friendTxCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM trip_friend_expenses WHERE category = ? COLLATE NOCASE",
+                    arrayOf(name)
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                if (txCount == 0 && friendTxCount == 0) {
                     val rows = db.delete("categories", "name = ? COLLATE NOCASE", arrayOf(name))
                     db.delete("merchant_categories", "category = ? COLLATE NOCASE", arrayOf(name))
                     if (rows > 0) removed += rows
@@ -1765,7 +2505,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     fun deleteById(id: Long) = synchronized(DB_LOCK) {
-        writableDatabase.delete("expenses", "id = ?", arrayOf(id.toString()))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("trip_expense_splits", "expense_id = ?", arrayOf(id.toString()))
+            db.delete("expenses", "id = ?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         LiveSync.notifyDbChanged()
     }
 
@@ -1790,6 +2538,19 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             )
         }
 
+        val membersJson = JSONArray()
+        for (m in getAllTripMembers()) {
+            val tripUid = tripUidById[m.tripId] ?: continue
+            membersJson.put(
+                JSONObject()
+                    .put("uid", m.uid)
+                    .put("trip_uid", tripUid)
+                    .put("name", m.name)
+                    .put("created_at", m.createdAt)
+            )
+        }
+
+        val meSplitsByExpenseId = getAllTripExpenseSplits()
         val records = JSONArray()
         for (e in getAll()) {
             val obj = JSONObject()
@@ -1808,9 +2569,53 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val tripUid = e.tripId?.let { tripUidById[it] }
             if (!tripUid.isNullOrBlank()) {
                 obj.put("trip_uid", tripUid)
+                meSplitsByExpenseId[e.id]?.let { split ->
+                    obj.put(
+                        "expense_split",
+                        JSONObject()
+                            .put("split_mode", split.splitMode.name)
+                            .put("shares", JSONObject(TripSplitEngine.serializeSharesJson(split.sharesCents)))
+                    )
+                }
             }
             records.put(obj)
         }
+
+        val friendExpensesJson = JSONArray()
+        for (fe in getAllTripFriendExpenses()) {
+            val tripUid = tripUidById[fe.tripId] ?: continue
+            friendExpensesJson.put(
+                JSONObject()
+                    .put("uid", fe.uid)
+                    .put("trip_uid", tripUid)
+                    .put("paid_by_member_uid", fe.paidByMemberUid)
+                    .put("description", fe.description)
+                    .put("category", fe.category)
+                    .put("amount_cents", fe.amountCents)
+                    .put("foreign_amount", fe.foreignAmount)
+                    .put("foreign_currency", fe.foreignCurrency)
+                    .put("exchange_rate", fe.exchangeRate)
+                    .put("split_mode", fe.splitMode.name)
+                    .put("shares", JSONObject(TripSplitEngine.serializeSharesJson(fe.sharesCents)))
+                    .put("timestamp", fe.timestamp)
+                    .put("notes", fe.notes)
+            )
+        }
+
+        val settlementsJson = JSONArray()
+        for (st in getAllTripSettlements()) {
+            val tripUid = tripUidById[st.tripId] ?: continue
+            settlementsJson.put(
+                JSONObject()
+                    .put("uid", st.uid)
+                    .put("trip_uid", tripUid)
+                    .put("from_member_uid", st.fromMemberUid)
+                    .put("to_member_uid", st.toMemberUid)
+                    .put("amount_cents", st.amountCents)
+                    .put("timestamp", st.timestamp)
+            )
+        }
+
         val cats = JSONArray()
         for (c in getCategories()) {
             cats.put(
@@ -1833,6 +2638,9 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             .put("merchants", shops)
             .put("credit_cards", creditCards)
             .put("trips", tripsJson)
+            .put("trip_members", membersJson)
+            .put("trip_friend_expenses", friendExpensesJson)
+            .put("trip_settlements", settlementsJson)
             .put("app", "my-spend-tracker")
             .put("version", 1)
             .put("categories", cats)
@@ -1853,9 +2661,47 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val colorHex: String
         )
 
+        data class BackupSplitSpec(
+            val splitMode: SplitMode,
+            val sharesCents: Map<String, Long>
+        )
+
         data class BackupExpenseSpec(
             val expense: Expense,
-            val tripUid: String
+            val tripUid: String,
+            val splitSpec: BackupSplitSpec?
+        )
+
+        data class BackupMemberSpec(
+            val uid: String,
+            val tripUid: String,
+            val name: String,
+            val createdAt: Long
+        )
+
+        data class BackupFriendExpenseSpec(
+            val uid: String,
+            val tripUid: String,
+            val paidByMemberUid: String,
+            val description: String,
+            val category: String,
+            val amountCents: Long,
+            val foreignAmount: Double,
+            val foreignCurrency: String,
+            val exchangeRate: Double,
+            val splitMode: SplitMode,
+            val sharesCents: Map<String, Long>,
+            val timestamp: Long,
+            val notes: String
+        )
+
+        data class BackupSettlementSpec(
+            val uid: String,
+            val tripUid: String,
+            val fromMemberUid: String,
+            val toMemberUid: String,
+            val amountCents: Long,
+            val timestamp: Long
         )
 
         val catArray = root.getJSONArray("categories")
@@ -1913,6 +2759,27 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             )
         }
 
+        val memberArray = root.optJSONArray("trip_members") ?: JSONArray()
+        val backupMembers = (0 until memberArray.length()).mapNotNull { i ->
+            val o = memberArray.optJSONObject(i) ?: return@mapNotNull null
+            val mUid = o.optString("uid", "").trim()
+            val tUid = o.optString("trip_uid", "").trim()
+            val mName = o.optString("name", "").trim().replace(Regex("""\s+"""), " ")
+            if (mUid.isBlank() || tUid.isBlank() || mName.isBlank() ||
+                mName.equals(TripSplitEngine.ME_NAME, ignoreCase = true) ||
+                mUid == TripSplitEngine.ME_UID
+            ) {
+                null
+            } else {
+                BackupMemberSpec(
+                    uid = mUid,
+                    tripUid = tUid,
+                    name = mName,
+                    createdAt = o.optLong("created_at", System.currentTimeMillis())
+                )
+            }
+        }
+
         val expenseArray = root.getJSONArray("expenses")
         val records = (0 until expenseArray.length()).map { i ->
             val o = expenseArray.getJSONObject(i)
@@ -1920,6 +2787,15 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             val fxCcy = o.optString("foreign_currency", "").trim().uppercase(Locale.US)
             val fxRate = o.optDouble("exchange_rate", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
             val hasCompleteFx = fxAmt > 0.0 && fxCcy.isNotBlank() && fxRate > 0.0
+
+            val splitObj = o.optJSONObject("expense_split")
+            val parsedSplit = if (splitObj != null) {
+                val mode = SplitMode.fromDb(splitObj.optString("split_mode", "EQUAL"))
+                val sharesRaw = splitObj.optJSONObject("shares")?.toString()
+                    ?: splitObj.optString("shares_json", "")
+                val shares = TripSplitEngine.parseSharesJson(sharesRaw)
+                if (shares.isNotEmpty()) BackupSplitSpec(mode, shares) else null
+            } else null
 
             BackupExpenseSpec(
                 expense = Expense(
@@ -1936,15 +2812,73 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     foreignCurrency = if (hasCompleteFx) fxCcy else "",
                     exchangeRate = if (hasCompleteFx) fxRate else 0.0
                 ),
-                tripUid = o.optString("trip_uid", "").trim()
+                tripUid = o.optString("trip_uid", "").trim(),
+                splitSpec = parsedSplit
+            )
+        }
+
+        val friendExpenseArray = root.optJSONArray("trip_friend_expenses") ?: JSONArray()
+        val backupFriendExpenses = (0 until friendExpenseArray.length()).mapNotNull { i ->
+            val o = friendExpenseArray.optJSONObject(i) ?: return@mapNotNull null
+            val fUid = o.optString("uid", "").trim().ifBlank { "fexp_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
+            val tUid = o.optString("trip_uid", "").trim()
+            val payerUid = o.optString("paid_by_member_uid", "").trim()
+            val cents = o.optLong("amount_cents", 0L)
+            if (tUid.isBlank() || payerUid.isBlank() || payerUid == TripSplitEngine.ME_UID || cents <= 0L) {
+                return@mapNotNull null
+            }
+            val sharesRaw = o.optJSONObject("shares")?.toString()
+                ?: o.optString("shares_json", "")
+            val fxAmt = o.optDouble("foreign_amount", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
+            val fxCcy = o.optString("foreign_currency", "").trim().uppercase(Locale.US)
+            val fxRate = o.optDouble("exchange_rate", 0.0).takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 } ?: 0.0
+            val hasCompleteFx = fxAmt > 0.0 && fxCcy.isNotBlank() && fxRate > 0.0
+
+            BackupFriendExpenseSpec(
+                uid = fUid,
+                tripUid = tUid,
+                paidByMemberUid = payerUid,
+                description = o.optString("description", "Group Expense").trim().ifBlank { "Group Expense" },
+                category = o.optString("category", "Other"),
+                amountCents = cents,
+                foreignAmount = if (hasCompleteFx) fxAmt else 0.0,
+                foreignCurrency = if (hasCompleteFx) fxCcy else "",
+                exchangeRate = if (hasCompleteFx) fxRate else 0.0,
+                splitMode = SplitMode.fromDb(o.optString("split_mode", "EQUAL")),
+                sharesCents = TripSplitEngine.parseSharesJson(sharesRaw),
+                timestamp = o.optLong("timestamp", System.currentTimeMillis()),
+                notes = o.optString("notes", "")
+            )
+        }
+
+        val settlementArray = root.optJSONArray("trip_settlements") ?: JSONArray()
+        val backupSettlements = (0 until settlementArray.length()).mapNotNull { i ->
+            val o = settlementArray.optJSONObject(i) ?: return@mapNotNull null
+            val sUid = o.optString("uid", "").trim().ifBlank { "stl_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
+            val tUid = o.optString("trip_uid", "").trim()
+            val fromUid = o.optString("from_member_uid", "").trim()
+            val toUid = o.optString("to_member_uid", "").trim()
+            val cents = o.optLong("amount_cents", 0L)
+            if (tUid.isBlank() || fromUid.isBlank() || toUid.isBlank() || fromUid == toUid || cents <= 0L) {
+                return@mapNotNull null
+            }
+            BackupSettlementSpec(
+                uid = sUid,
+                tripUid = tUid,
+                fromMemberUid = fromUid,
+                toMemberUid = toUid,
+                amountCents = cents,
+                timestamp = o.optLong("timestamp", System.currentTimeMillis())
             )
         }
 
         data class ExistingRow(
+            val id: Long,
             val timestamp: Long,
             val source: String,
             val amount: Double,
             val merchant: String,
+            val tripId: Long?,
             var consumed: Boolean = false
         )
 
@@ -1953,6 +2887,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         var skipped = 0
         db.beginTransaction()
         try {
+            // 1. Merge trips
             val tripIdByUid = mutableMapOf<String, Long>()
             db.rawQuery("SELECT id, uid FROM trips", null).use { c ->
                 while (c.moveToNext()) {
@@ -1997,6 +2932,55 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 }
             }
 
+            // 2. Merge trip members (friends) & build member UID mapping (in case a friend with same name already existed locally)
+            val memberUidMap = mutableMapOf<String, String>(
+                TripSplitEngine.ME_UID to TripSplitEngine.ME_UID
+            )
+            val existingMemberUids = mutableSetOf<String>()
+            db.rawQuery("SELECT uid FROM trip_members", null).use { c ->
+                while (c.moveToNext()) existingMemberUids.add(c.getString(0))
+            }
+
+            for (m in backupMembers) {
+                val mappedTripId = tripIdByUid[m.tripUid] ?: continue
+                val existingUidForTrip = db.rawQuery(
+                    "SELECT uid FROM trip_members WHERE trip_id = ? AND (uid = ? OR name = ? COLLATE NOCASE) LIMIT 1",
+                    arrayOf(mappedTripId.toString(), m.uid, m.name)
+                ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+                if (existingUidForTrip != null) {
+                    memberUidMap[m.uid] = existingUidForTrip
+                } else {
+                    val safeMemberUid = if (m.uid in existingMemberUids) {
+                        "mbr_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    } else {
+                        m.uid
+                    }
+                    val mCv = ContentValues().apply {
+                        put("uid", safeMemberUid)
+                        put("trip_id", mappedTripId)
+                        put("name", m.name)
+                        put("created_at", m.createdAt)
+                    }
+                    val rowId = db.insert("trip_members", null, mCv)
+                    if (rowId > 0L) {
+                        existingMemberUids.add(safeMemberUid)
+                        memberUidMap[m.uid] = safeMemberUid
+                    }
+                }
+            }
+
+            fun remapSharesMap(raw: Map<String, Long>): Map<String, Long> {
+                val out = LinkedHashMap<String, Long>()
+                for ((uid, cents) in raw) {
+                    if (cents <= 0L) continue
+                    val targetUid = memberUidMap[uid] ?: uid
+                    out[targetUid] = (out[targetUid] ?: 0L) + cents
+                }
+                return out
+            }
+
+            // 3. Merge categories
             for (spec in cats) {
                 val cleanName = spec.name.trim()
                 if (cleanName.isBlank()) continue
@@ -2039,6 +3023,7 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 }
             }
 
+            // 4. Merge learned shops
             for ((merchant, category) in shops) {
                 val cleanShop = merchant.trim()
                 if (cleanShop.isBlank() || isGenericMerchant(cleanShop)) continue
@@ -2049,23 +3034,51 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 db.insertWithOnConflict("merchant_categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
             }
 
+            // 5. Merge personal expenses & their attached trip splits
             val existingRows = mutableListOf<ExistingRow>()
-            db.rawQuery("SELECT timestamp, source, amount, merchant FROM expenses", null).use { c ->
+            db.rawQuery("SELECT id, timestamp, source, amount, merchant, trip_id FROM expenses", null).use { c ->
                 while (c.moveToNext()) {
                     existingRows.add(
                         ExistingRow(
-                            timestamp = c.getLong(0),
-                            source = c.getString(1),
-                            amount = c.getDouble(2),
-                            merchant = c.getString(3)
+                            id = c.getLong(0),
+                            timestamp = c.getLong(1),
+                            source = c.getString(2),
+                            amount = c.getDouble(3),
+                            merchant = c.getString(4),
+                            tripId = if (c.isNull(5)) null else c.getLong(5)
                         )
                     )
                 }
             }
 
+            fun insertSplitIfMissing(expenseId: Long, amountRm: Double, splitSpec: BackupSplitSpec?) {
+                if (splitSpec == null) return
+                val hasSplitAlready = db.rawQuery(
+                    "SELECT expense_id FROM trip_expense_splits WHERE expense_id = ? LIMIT 1",
+                    arrayOf(expenseId.toString())
+                ).use { it.moveToFirst() }
+                if (hasSplitAlready) return
+
+                val totalCents = TripSplitEngine.rmToCents(amountRm)
+                val remapped = remapSharesMap(splitSpec.sharesCents)
+                if (remapped.isEmpty() || TripSplitEngine.isMeOnlyShareMap(remapped, totalCents)) return
+                val normalized = if (remapped.values.sum() == totalCents) {
+                    remapped
+                } else {
+                    TripSplitEngine.rescaleSharesToTotalCents(remapped, splitSpec.splitMode, totalCents)
+                }
+                val sCv = ContentValues().apply {
+                    put("expense_id", expenseId)
+                    put("split_mode", splitSpec.splitMode.name)
+                    put("shares_json", TripSplitEngine.serializeSharesJson(normalized))
+                }
+                db.insertWithOnConflict("trip_expense_splits", null, sCv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+
             val matchedInBackup = BooleanArray(records.size)
             for (i in records.indices) {
-                val e = records[i].expense
+                val spec = records[i]
+                val e = spec.expense
                 val exact = existingRows.firstOrNull { row ->
                     !row.consumed &&
                         row.timestamp == e.timestamp &&
@@ -2077,6 +3090,9 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     exact.consumed = true
                     matchedInBackup[i] = true
                     skipped++
+                    if (exact.tripId != null) {
+                        insertSplitIfMissing(exact.id, exact.amount, spec.splitSpec)
+                    }
                 }
             }
 
@@ -2118,9 +3134,121 @@ class ExpenseDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                     put("foreign_currency", if (!e.isIncome) e.foreignCurrency else "")
                     put("exchange_rate", if (!e.isIncome) e.exchangeRate else 0.0)
                 }
-                db.insertOrThrow("expenses", null, cv)
+                val newExpId = db.insertOrThrow("expenses", null, cv)
+                if (newExpId > 0L && mappedTripId != null) {
+                    insertSplitIfMissing(newExpId, e.amount, spec.splitSpec)
+                }
                 added++
             }
+
+            // 6. Merge friend-paid trip expenses (isolated from `expenses`)
+            val existingFriendUids = mutableSetOf<String>()
+            db.rawQuery("SELECT uid FROM trip_friend_expenses", null).use { c ->
+                while (c.moveToNext()) existingFriendUids.add(c.getString(0))
+            }
+
+            for (fe in backupFriendExpenses) {
+                val mappedTripId = tripIdByUid[fe.tripUid] ?: continue
+                val mappedPayerUid = memberUidMap[fe.paidByMemberUid] ?: continue
+                if (mappedPayerUid == TripSplitEngine.ME_UID) continue
+
+                val duplicateFriendExp = fe.uid in existingFriendUids || db.rawQuery(
+                    """
+                    SELECT id FROM trip_friend_expenses
+                    WHERE trip_id = ? AND paid_by_member_uid = ? AND amount_cents = ?
+                      AND timestamp = ? AND description = ?
+                    LIMIT 1
+                    """.trimIndent(),
+                    arrayOf(
+                        mappedTripId.toString(),
+                        mappedPayerUid,
+                        fe.amountCents.toString(),
+                        fe.timestamp.toString(),
+                        fe.description
+                    )
+                ).use { it.moveToFirst() }
+
+                if (duplicateFriendExp) continue
+
+                val remappedShares = remapSharesMap(fe.sharesCents)
+                val normalizedShares = when {
+                    remappedShares.isEmpty() -> mapOf(mappedPayerUid to fe.amountCents)
+                    remappedShares.values.sum() == fe.amountCents -> remappedShares
+                    else -> TripSplitEngine.rescaleSharesToTotalCents(remappedShares, fe.splitMode, fe.amountCents)
+                }
+                val safeUid = if (fe.uid in existingFriendUids) {
+                    "fexp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                } else {
+                    fe.uid
+                }
+                val feCv = ContentValues().apply {
+                    put("uid", safeUid)
+                    put("trip_id", mappedTripId)
+                    put("paid_by_member_uid", mappedPayerUid)
+                    put("description", fe.description)
+                    put("category", ensureCategorySaved(db, fe.category))
+                    put("amount_cents", fe.amountCents)
+                    put("foreign_amount", fe.foreignAmount)
+                    put("foreign_currency", fe.foreignCurrency)
+                    put("exchange_rate", fe.exchangeRate)
+                    put("split_mode", fe.splitMode.name)
+                    put("shares_json", TripSplitEngine.serializeSharesJson(normalizedShares))
+                    put("timestamp", fe.timestamp)
+                    put("notes", fe.notes)
+                }
+                if (db.insert("trip_friend_expenses", null, feCv) > 0L) {
+                    existingFriendUids.add(safeUid)
+                }
+            }
+
+            // 7. Merge trip settlements (isolated from `expenses`)
+            val existingSettlementUids = mutableSetOf<String>()
+            db.rawQuery("SELECT uid FROM trip_settlements", null).use { c ->
+                while (c.moveToNext()) existingSettlementUids.add(c.getString(0))
+            }
+
+            for (st in backupSettlements) {
+                val mappedTripId = tripIdByUid[st.tripUid] ?: continue
+                val mappedFrom = memberUidMap[st.fromMemberUid] ?: continue
+                val mappedTo = memberUidMap[st.toMemberUid] ?: continue
+                if (mappedFrom == mappedTo) continue
+
+                val duplicateSettlement = st.uid in existingSettlementUids || db.rawQuery(
+                    """
+                    SELECT id FROM trip_settlements
+                    WHERE trip_id = ? AND from_member_uid = ? AND to_member_uid = ?
+                      AND amount_cents = ? AND timestamp = ?
+                    LIMIT 1
+                    """.trimIndent(),
+                    arrayOf(
+                        mappedTripId.toString(),
+                        mappedFrom,
+                        mappedTo,
+                        st.amountCents.toString(),
+                        st.timestamp.toString()
+                    )
+                ).use { it.moveToFirst() }
+
+                if (duplicateSettlement) continue
+
+                val safeUid = if (st.uid in existingSettlementUids) {
+                    "stl_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                } else {
+                    st.uid
+                }
+                val stCv = ContentValues().apply {
+                    put("uid", safeUid)
+                    put("trip_id", mappedTripId)
+                    put("from_member_uid", mappedFrom)
+                    put("to_member_uid", mappedTo)
+                    put("amount_cents", st.amountCents)
+                    put("timestamp", st.timestamp)
+                }
+                if (db.insert("trip_settlements", null, stCv) > 0L) {
+                    existingSettlementUids.add(safeUid)
+                }
+            }
+
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
