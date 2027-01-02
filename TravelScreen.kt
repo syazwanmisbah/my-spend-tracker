@@ -254,6 +254,7 @@ fun TravelScreen(
     allMeSplits: Map<Long, TripExpenseSplit>? = null,
     allFriendExpenses: List<TripFriendExpense>? = null,
     allTripSettlements: List<TripSettlement>? = null,
+    onBackToHome: (() -> Unit)? = null,
     onOpenAddForTrip: (Trip) -> Unit,
     onOpenEditTransaction: (Expense) -> Unit,
     onOpenQuickCategorize: (Expense) -> Unit,
@@ -555,7 +556,7 @@ fun TravelScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Top Header Bar
+        // Top Header Bar (shows Back to Home button whenever no trip is active)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -563,21 +564,52 @@ fun TravelScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Travel Mode",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "Trips & group splits separated from everyday spend",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (onBackToHome != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable { onBackToHome() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = SpendIcons.ChevronLeft,
+                                contentDescription = "Back to Home",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Travel Mode",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Trips & group splits separated from everyday spend",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
