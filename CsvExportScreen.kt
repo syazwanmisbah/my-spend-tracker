@@ -529,7 +529,7 @@ fun CsvExportScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Spreadsheet-ready transaction export",
+                            text = "${AppBrand.NAME} spreadsheet-ready export",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -968,7 +968,7 @@ fun CsvExportScreen(
 
     pendingConfirmDestination?.let { destination ->
         val dateStamp = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
-        val defaultFileName = "spend-export-$dateStamp.csv"
+        val defaultFileName = "kirakira-export-$dateStamp.csv"
         val categorySummary = if (allCategoriesSelected) {
             "All categories (${allCategoryNames.size})"
         } else {
@@ -1048,10 +1048,10 @@ fun CsvExportScreen(
                             runCatching {
                                 val share = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/csv"
-                                    putExtra(Intent.EXTRA_SUBJECT, "My Spend Tracker CSV ($activeRangeDescription)")
+                                    putExtra(Intent.EXTRA_SUBJECT, "${AppBrand.NAME} CSV ($activeRangeDescription)")
                                     putExtra(Intent.EXTRA_TEXT, csvText)
                                 }
-                                context.startActivity(Intent.createChooser(share, "Export CSV"))
+                                context.startActivity(Intent.createChooser(share, "Export ${AppBrand.NAME} CSV"))
                                 CsvExportPreferences.recordExport(
                                     context = context,
                                     fileName = "Shared ($activeRangeDescription)",
