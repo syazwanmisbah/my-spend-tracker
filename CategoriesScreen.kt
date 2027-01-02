@@ -47,13 +47,36 @@ private data class CategoryStats(
     val displayedExpenseSpend: Double,
     val displayedIncomeTotal: Double,
     val displayedTxCount: Int,
-    val allTimeTxCount: Int
+    val allTimeTxCount: Int,
+    val tripTxCount: Int
 ) {
     val isSystemOther: Boolean
         get() = item.name.equals("Other", ignoreCase = true)
 
     val isUnused: Boolean
         get() = !isSystemOther && allTimeTxCount == 0
+}
+
+/**
+ * Alias matching AppNavigationShell's CategoriesDialog invocation.
+ */
+@Composable
+fun CategoriesDialog(
+    db: ExpenseDb,
+    categories: List<CategoryItem>,
+    allTransactions: List<Expense>,
+    referenceMonth: YearMonth = YearMonth.now(),
+    initialShowAllTime: Boolean = false,
+    onDismiss: () -> Unit
+) {
+    CategoriesManagementDialog(
+        db = db,
+        categories = categories,
+        allTransactions = allTransactions,
+        referenceMonth = referenceMonth,
+        initialShowAllTime = initialShowAllTime,
+        onDismiss = onDismiss
+    )
 }
 
 /**
@@ -97,7 +120,9 @@ fun CategoriesManagementDialog(
 }
 
 /**
- * Modern Fintech Categories Management Screen
+ * Modern Fintech Categories Management Screen.
+ * Everyday spend totals strictly exclude trip records (`!it.isTripRecord`), while all-time usage counts
+ * still check trip records so categories used on trips are never misclassified as Unused.
  */
 @Composable
 fun CategoriesManagementScreen(
@@ -114,6 +139,9 @@ fun CategoriesManagementScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val amountsHidden = ThemePreferences.hideAmounts
+    val creditCards = remember(CardAccountsRegistry.revision) {
+        CardAccountsRegistry.getCards(context)
+    }
 
     var usageTab by remember { mutableStateOf(CategoryUsageTab.ALL) }
     var spendScope by remember(initialShowAllTime) {
@@ -138,29 +166,37 @@ fun CategoriesManagementScreen(
         referenceMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))
     }
 
-    val categoryStatsList = remember(categories, allTransactions, spendScope, referenceMonth) {
+    val categoryStatsList = remember(categories, allTransactions, spendScope, referenceMonth, creditCards) {
         val allTimeCounts = allTransactions
             .groupBy { it.category.trim().lowercase(Locale.US) }
             .mapValues { it.value.size }
 
+        val tripCounts = allTransactions
+            .filter { it.isTripRecord }
+            .groupBy { it.category.trim().lowercase(Locale.US) }
+            .mapValues { it.value.size }
+
+        // Everyday-only transactions for displayed category spend totals
+        val everydayTransactions = allTransactions.filter { !it.isTripRecord }
         val scopedTransactions = if (spendScope == CategorySpendScope.ALL_TIME) {
-            allTransactions
+            everydayTransactions
         } else {
-            allTransactions.filter { monthOf(it.timestamp) == referenceMonth }
+            everydayTransactions.filter { monthOf(it.timestamp) == referenceMonth }
         }
         val scopedByCat = scopedTransactions.groupBy { it.category.trim().lowercase(Locale.US) }
 
         categories.map { cat ->
             val key = cat.name.trim().lowercase(Locale.US)
             val catScoped = scopedByCat[key].orEmpty()
-            val expenseSum = catScoped.filter { !it.isIncome }.sumOf { it.amount }
+            val expenseSum = catScoped.filter { it.isEverydaySpendingRecord(creditCards) }.sumOf { it.amount }
             val incomeSum = catScoped.filter { it.isIncome }.sumOf { it.amount }
             CategoryStats(
                 item = cat,
                 displayedExpenseSpend = expenseSum,
                 displayedIncomeTotal = incomeSum,
                 displayedTxCount = catScoped.size,
-                allTimeTxCount = allTimeCounts[key] ?: 0
+                allTimeTxCount = allTimeCounts[key] ?: 0,
+                tripTxCount = tripCounts[key] ?: 0
             )
         }
     }
@@ -388,7 +424,7 @@ fun CategoriesManagementScreen(
                                             color = colors.textPrimary
                                         )
                                         Text(
-                                            text = "0 transactions recorded across all time",
+                                            text = "0 transactions across everyday & travel records",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary
                                         )
@@ -642,7 +678,7 @@ private fun CategoriesHeroSummaryCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "CATEGORY SPENDING",
+                text = "EVERYDAY CATEGORY SPENDING",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.onHeroSecondary
             )
@@ -849,14 +885,16 @@ private fun CategoryManagementCard(
 
                     val subtitle = when {
                         stats.isUnused -> "No transactions • Tap to edit or delete"
+                        stats.displayedTxCount == 0 && stats.tripTxCount > 0 ->
+                            "0 everyday in period • ${stats.tripTxCount} trip tx"
                         stats.displayedTxCount == 0 && stats.allTimeTxCount > 0 ->
                             "0 in period • ${stats.allTimeTxCount} all-time tx"
                         stats.displayedExpenseSpend <= 0.0 && stats.displayedIncomeTotal > 0.0 ->
                             "Income: ${formatFintechMoney(stats.displayedIncomeTotal, amountsHidden)} • ${stats.displayedTxCount} tx"
                         !amountsHidden && sharePct > 0.0 ->
-                            String.format(Locale.US, "%.1f%% of spend • %d tx", sharePct, stats.displayedTxCount)
+                            String.format(Locale.US, "%.1f%% of everyday • %d tx", sharePct, stats.displayedTxCount)
                         else ->
-                            "${stats.displayedTxCount} ${if (stats.displayedTxCount == 1) "transaction" else "transactions"}"
+                            "${stats.displayedTxCount} everyday ${if (stats.displayedTxCount == 1) "transaction" else "transactions"}"
                     }
 
                     Text(
