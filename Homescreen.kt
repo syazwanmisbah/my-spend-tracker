@@ -26,7 +26,7 @@ fun monthOf(timestamp: Long): YearMonth =
     YearMonth.from(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()))
 
 /**
- * Backward-compatible entry wrapper delegating to the 4-tab AppNavigationShell.
+ * Backward-compatible entry wrapper delegating to AppNavigationShell.
  */
 @Composable
 fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
@@ -41,12 +41,14 @@ fun HomeScreen(db: ExpenseDb, resumeTick: Int, initialPickExpenseId: Long) {
 
 /**
  * Home Dashboard Tab Content rendered inside AppNavigationShell.
+ * Strictly displays Everyday Spending (`!it.isTripRecord`) so Travel Mode spending stays separate.
  */
 @Composable
 fun HomeTabContent(
     expenses: List<Expense>,
     categories: List<CategoryItem>,
     creditCards: List<CreditCardAccount>,
+    activeTrip: Trip? = null,
     filterChipNames: List<String>,
     selectedFilter: String,
     filterState: TransactionFilterState,
@@ -66,8 +68,11 @@ fun HomeTabContent(
     onOpenQuickCategorize: (Expense) -> Unit,
     onOpenFullEdit: (Expense) -> Unit,
     onOpenPickCard: (Expense) -> Unit,
+    onOpenMoveToTrip: ((Expense) -> Unit)? = null,
     onOpenDelete: (Expense) -> Unit,
     onOpenManageCards: () -> Unit,
+    onOpenTravelTab: () -> Unit = {},
+    onStopActiveTrip: () -> Unit = {},
     onOpenListener: (ListenerTab) -> Unit,
     onOpenCategories: () -> Unit,
     onOpenReportsTab: () -> Unit,
@@ -79,13 +84,18 @@ fun HomeTabContent(
     val spacing = SpendTheme.spacing
     val amountsHidden = ThemePreferences.hideAmounts
 
-    // Monthly Card & QR Account Totals — computed for the selected month before list filters
+    // Everyday-only slice — strictly excludes trip records
+    val everydayExpenses = remember(expenses) {
+        expenses.filter { !it.isTripRecord }
+    }
+
+    // Monthly Card & QR Account Totals — computed for everyday spending in the selected month
     val summaryMonth = month ?: currentMonth
     val summaryMonthLabel = remember(summaryMonth) {
         summaryMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))
     }
-    val summaryMonthTransactions = remember(expenses, summaryMonth) {
-        expenses.filter { monthOf(it.timestamp) == summaryMonth }
+    val summaryMonthTransactions = remember(everydayExpenses, summaryMonth) {
+        everydayExpenses.filter { monthOf(it.timestamp) == summaryMonth }
     }
 
     val cardTotals = remember(summaryMonthTransactions, creditCards) {
@@ -112,13 +122,13 @@ fun HomeTabContent(
         cardTotals.sumOf { it.second } + savingsQrTotal
     }
 
-    val unassignedCardTransactions = remember(expenses, creditCards) {
-        expenses.filter { it.needsCardSelection(creditCards) }
+    val unassignedCardTransactions = remember(everydayExpenses, creditCards) {
+        everydayExpenses.filter { it.needsCardSelection(creditCards) }
     }
 
-    // Period-level transactions for Financial Overview cards
-    val periodTransactions = remember(expenses, month) {
-        if (month == null) expenses else expenses.filter { monthOf(it.timestamp) == month }
+    // Period-level everyday transactions for Financial Overview cards
+    val periodTransactions = remember(everydayExpenses, month) {
+        if (month == null) everydayExpenses else everydayExpenses.filter { monthOf(it.timestamp) == month }
     }
 
     val periodIncome = remember(periodTransactions) {
@@ -126,13 +136,13 @@ fun HomeTabContent(
     }
 
     val periodExpenses = remember(periodTransactions, creditCards) {
-        periodTransactions.filter { it.isSpendingRecord(creditCards) }.sumOf { it.amount }
+        periodTransactions.filter { it.isEverydaySpendingRecord(creditCards) }.sumOf { it.amount }
     }
 
-    // Filtered + Sorted list for Recent Transactions & Hero total
-    val filteredExpenses = remember(expenses, month, selectedFilter, filterState, creditCards) {
+    // Filtered + Sorted list for Everyday Recent Transactions & Hero total
+    val filteredExpenses = remember(everydayExpenses, month, selectedFilter, filterState, creditCards) {
         filterAndSortTransactions(
-            allExpenses = expenses,
+            allExpenses = everydayExpenses,
             headerMonth = month,
             selectedCategory = selectedFilter,
             filterState = filterState,
@@ -144,29 +154,35 @@ fun HomeTabContent(
         if (filterState.typeFilter == TransactionTypeFilter.INCOME_ONLY) {
             filteredExpenses.filter { it.isIncome }.sumOf { it.amount }
         } else {
-            filteredExpenses.filter { it.isSpendingRecord(creditCards) }.sumOf { it.amount }
+            filteredExpenses.filter { it.isEverydaySpendingRecord(creditCards) }.sumOf { it.amount }
         }
     }
 
-    // Monthly budget usage
+    // Monthly everyday budget usage
     val budgetMonth = month ?: currentMonth
     val monthlyBudgetTotal = remember(categories) {
         categories.filter { it.budget > 0.0 }.sumOf { it.budget }
     }
-    val monthlyBudgetSpent = remember(expenses, categories, budgetMonth, creditCards) {
+    val monthlyBudgetSpent = remember(everydayExpenses, categories, budgetMonth, creditCards) {
         val budgetedNames = categories
             .filter { it.budget > 0.0 }
             .map { it.name.lowercase(Locale.US) }
             .toSet()
-        expenses.filter {
-            it.isSpendingRecord(creditCards) &&
+        everydayExpenses.filter {
+            it.isEverydaySpendingRecord(creditCards) &&
                 monthOf(it.timestamp) == budgetMonth &&
                 it.category.lowercase(Locale.US) in budgetedNames
         }.sumOf { it.amount }
     }
 
-    val quickActions = remember(listenerOn) {
+    val quickActions = remember(listenerOn, activeTrip?.id) {
         listOf(
+            QuickActionSpec(
+                label = "Travel Mode",
+                icon = SpendIcons.Plane,
+                statusDotColor = if (activeTrip != null) BrandPalette.Success else null,
+                onClick = onOpenTravelTab
+            ),
             QuickActionSpec(
                 label = "Listener",
                 icon = SpendIcons.Radar,
@@ -242,7 +258,20 @@ fun HomeTabContent(
             )
         }
 
-        // A2. Compact Monthly Card & QR Accounts Strip
+        // A1. Prominent Travel Mode Active Banner when a Trip is Running
+        if (activeTrip != null) {
+            item(key = "home_travel_mode_banner") {
+                TravelModeStatusBanner(
+                    activeTrip = activeTrip,
+                    onStopTrip = onStopActiveTrip,
+                    onSelectActiveTrip = onOpenTravelTab,
+                    actionLabel = "Open Trip",
+                    onActionClick = onOpenTravelTab
+                )
+            }
+        }
+
+        // A2. Compact Monthly Card & QR Accounts Strip (Everyday Only)
         item(key = "card_and_qr_strip") {
             CardAndQrSummaryStrip(
                 monthLabel = summaryMonthLabel,
@@ -306,7 +335,7 @@ fun HomeTabContent(
             }
         }
 
-        // B. Financial Overview Grid (Budget tile jumps directly to Reports tab)
+        // B. Financial Overview Grid (Everyday Spending & Monthly Budgets)
         item(key = "financial_overview") {
             FinancialOverviewGrid(
                 totalIncome = periodIncome,
@@ -360,7 +389,7 @@ fun HomeTabContent(
             }
         }
 
-        // E. Recent Transactions Header + Search, Filter & Sort Controls
+        // E. Everyday Transactions Header + Search, Filter & Sort Controls
         item(key = "recent_transactions_controls") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
@@ -369,7 +398,7 @@ fun HomeTabContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Transactions",
+                        text = "Everyday Transactions",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
@@ -410,13 +439,13 @@ fun HomeTabContent(
             }
         }
 
-        // Transaction List or Empty State
+        // Everyday Transaction List or Empty State
         if (filteredExpenses.isEmpty()) {
             item(key = "empty_transactions") {
                 EmptyTransactionsCard(
                     selectedFilter = selectedFilter,
                     isAllTime = (month == null),
-                    hasActiveFilters = hasActiveConstraints && expenses.isNotEmpty(),
+                    hasActiveFilters = hasActiveConstraints && everydayExpenses.isNotEmpty(),
                     onResetFilters = onResetAllFilters,
                     onAddClick = onOpenAddTransaction
                 )
@@ -430,6 +459,9 @@ fun HomeTabContent(
                     onCategorize = { onOpenQuickCategorize(item) },
                     onEditDetails = { onOpenFullEdit(item) },
                     onPickCard = { onOpenPickCard(item) },
+                    onMoveToTrip = if (!item.isIncome && onOpenMoveToTrip != null) {
+                        { onOpenMoveToTrip(item) }
+                    } else null,
                     onDelete = { onOpenDelete(item) }
                 )
             }
