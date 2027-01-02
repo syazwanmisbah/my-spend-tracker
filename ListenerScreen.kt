@@ -66,6 +66,7 @@ private enum class DebugStatusFilter(val label: String) {
     ALL("All"),
     SAVED("Saved"),
     QR_PROMPT("QR Prompt"),
+    FOREIGN("Foreign"),
     DEDUP("Deduped"),
     SKIPPED("Skipped")
 }
@@ -98,6 +99,7 @@ private data class ParsedDebugEntry(
         get() = when {
             statusCode.equals("SAVED", ignoreCase = true) -> DebugStatusFilter.SAVED
             statusCode.startsWith("QR-PROMPT", ignoreCase = true) -> DebugStatusFilter.QR_PROMPT
+            statusCode.startsWith("FOREIGN-CCY", ignoreCase = true) -> DebugStatusFilter.FOREIGN
             statusCode.contains("DEDUP", ignoreCase = true) -> DebugStatusFilter.DEDUP
             else -> DebugStatusFilter.SKIPPED
         }
@@ -106,6 +108,10 @@ private data class ParsedDebugEntry(
         get() = when (bucket) {
             DebugStatusFilter.SAVED -> "SAVED"
             DebugStatusFilter.QR_PROMPT -> statusCode.removePrefix("QR-PROMPT:").ifBlank { "QR PROMPT" }
+            DebugStatusFilter.FOREIGN -> {
+                val ccy = statusCode.removePrefix("FOREIGN-CCY:").trim()
+                if (ccy.isNotBlank()) "FOREIGN ($ccy)" else "FOREIGN CCY"
+            }
             DebugStatusFilter.DEDUP -> "DEDUP SKIP"
             DebugStatusFilter.SKIPPED -> "SKIPPED"
             DebugStatusFilter.ALL -> statusCode
@@ -300,7 +306,7 @@ fun AutoListenerDialog(
  */
 @Composable
 fun AutoListenerScreen(
-    @Suppress("UNUSED_PARAMETER") db: ExpenseDb,
+    db: ExpenseDb,
     allTransactions: List<Expense>,
     resumeTick: Int = 0,
     initialTab: ListenerTab = ListenerTab.OVERVIEW,
@@ -326,6 +332,10 @@ fun AutoListenerScreen(
     var debugFilter by remember { mutableStateOf(DebugStatusFilter.ALL) }
     var showClearLogsConfirm by remember { mutableStateOf(false) }
     var showParserSimulator by remember { mutableStateOf(false) }
+
+    val tripsById = remember(LiveSync.revision) {
+        db.getTrips().associateBy { it.id }
+    }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -397,6 +407,9 @@ fun AutoListenerScreen(
     }
     val qrPromptDebugCount = remember(parsedDebugEntries) {
         parsedDebugEntries.count { it.bucket == DebugStatusFilter.QR_PROMPT }
+    }
+    val foreignDebugCount = remember(parsedDebugEntries) {
+        parsedDebugEntries.count { it.bucket == DebugStatusFilter.FOREIGN }
     }
     val dedupDebugCount = remember(parsedDebugEntries) {
         parsedDebugEntries.count { it.bucket == DebugStatusFilter.DEDUP }
@@ -735,9 +748,11 @@ fun AutoListenerScreen(
                             }
                         } else {
                             items(filteredDetectedRecords, key = { it.first.id }) { (expense, kind) ->
+                                val tripName = expense.tripId?.let { tripsById[it]?.name }
                                 DetectedTransactionHistoryCard(
                                     expense = expense,
                                     kind = kind,
+                                    tripName = tripName,
                                     amountsHidden = amountsHidden,
                                     onClick = if (onEditTransaction != null) {
                                         { onEditTransaction(expense) }
@@ -752,6 +767,7 @@ fun AutoListenerScreen(
                             DebugControlsCard(
                                 savedCount = savedDebugCount,
                                 qrPromptCount = qrPromptDebugCount,
+                                foreignCount = foreignDebugCount,
                                 dedupCount = dedupDebugCount,
                                 skippedCount = skippedDebugCount,
                                 logAllApps = logAllApps,
@@ -781,6 +797,7 @@ fun AutoListenerScreen(
                                     DebugStatusFilter.ALL to parsedDebugEntries.size,
                                     DebugStatusFilter.SAVED to savedDebugCount,
                                     DebugStatusFilter.QR_PROMPT to qrPromptDebugCount,
+                                    DebugStatusFilter.FOREIGN to foreignDebugCount,
                                     DebugStatusFilter.DEDUP to dedupDebugCount,
                                     DebugStatusFilter.SKIPPED to skippedDebugCount
                                 )
@@ -841,7 +858,7 @@ fun AutoListenerScreen(
                                             color = colors.textPrimary
                                         )
                                         Text(
-                                            text = "Incoming bank and wallet alerts appear here with SAVED, QR PROMPT, DEDUP, or SKIPPED status. Private SMS OTPs are excluded.",
+                                            text = "Incoming bank and wallet alerts appear here with SAVED, QR PROMPT, FOREIGN, DEDUP, or SKIPPED status. Private SMS OTPs are excluded.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary,
                                             textAlign = TextAlign.Center
@@ -1273,9 +1290,9 @@ private fun PipelineHealthGrid(
         ) {
             HealthTile(
                 modifier = Modifier.weight(1f),
-                title = "Dedup & Pairing",
+                title = "Dedup & FX Guard",
                 statusText = "Protected",
-                detail = "90s card • 5m QR sync",
+                detail = "90s card • Foreign blocked",
                 isHealthy = true,
                 icon = SpendIcons.Shield
             )
@@ -1490,6 +1507,7 @@ private fun MonitoredChannelCard(
 private fun DetectedTransactionHistoryCard(
     expense: Expense,
     kind: DetectionKind,
+    tripName: String? = null,
     amountsHidden: Boolean,
     onClick: (() -> Unit)?
 ) {
@@ -1604,6 +1622,23 @@ private fun DetectedTransactionHistoryCard(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
+
+                    if (!tripName.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(SpendRadius.xs),
+                            color = colors.accentLavender
+                        ) {
+                            Text(
+                                text = "✈ $tripName",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.brandPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
 
                 Text(
@@ -1622,6 +1657,7 @@ private fun DetectedTransactionHistoryCard(
 private fun DebugControlsCard(
     savedCount: Int,
     qrPromptCount: Int,
+    foreignCount: Int,
     dedupCount: Int,
     skippedCount: Int,
     logAllApps: Boolean,
@@ -1641,7 +1677,7 @@ private fun DebugControlsCard(
             color = colors.textPrimary
         )
         Text(
-            text = "Inspect recent raw notifications (up to 20 entries). SMS apps log bill payments only.",
+            text = "Inspect recent raw notifications (up to 20 entries). Foreign-currency alerts log here without saving as RM.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )
@@ -1650,7 +1686,7 @@ private fun DebugControlsCard(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             DebugMetricChip(
                 modifier = Modifier.weight(1f),
@@ -1661,21 +1697,28 @@ private fun DebugControlsCard(
             )
             DebugMetricChip(
                 modifier = Modifier.weight(1f),
-                label = "QR Prompt",
+                label = "QR",
                 count = qrPromptCount,
                 tint = colors.brandPrimary,
                 container = colors.accentLavender
             )
             DebugMetricChip(
                 modifier = Modifier.weight(1f),
-                label = "Deduped",
+                label = "Foreign",
+                count = foreignCount,
+                tint = colors.brandSecondary,
+                container = colors.accentLavender
+            )
+            DebugMetricChip(
+                modifier = Modifier.weight(1f),
+                label = "Dedup",
                 count = dedupCount,
                 tint = colors.warning,
                 container = colors.warningContainer
             )
             DebugMetricChip(
                 modifier = Modifier.weight(1f),
-                label = "Skipped",
+                label = "Skip",
                 count = skippedCount,
                 tint = colors.textSecondary,
                 container = colors.surfaceSubtle
@@ -1790,7 +1833,7 @@ private fun DebugMetricChip(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -1819,6 +1862,7 @@ private fun DebugLogEntryCard(
     val (badgeTint, badgeBg) = when (entry.bucket) {
         DebugStatusFilter.SAVED -> colors.success to colors.successContainer
         DebugStatusFilter.QR_PROMPT -> colors.brandPrimary to colors.accentLavender
+        DebugStatusFilter.FOREIGN -> colors.brandSecondary to colors.accentLavender
         DebugStatusFilter.DEDUP -> colors.warning to colors.warningContainer
         else -> colors.textSecondary to colors.surfaceSubtle
     }
@@ -1935,6 +1979,9 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
         mutableStateOf("Successful payment of RM 18.50 to ZUS COFFEE. REF: QR123456.")
     }
 
+    val detectedForeign = remember(selectedPkg, sampleTitle, sampleBody) {
+        TransactionParser.detectForeignCurrency(selectedPkg, sampleTitle, sampleBody)
+    }
     val blindProvider = remember(selectedPkg, sampleTitle, sampleBody) {
         TransactionParser.detectBlindQrProvider(selectedPkg, sampleTitle, sampleBody)
     }
@@ -2022,6 +2069,12 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
             )
 
             val simVisual = when {
+                detectedForeign != null -> SimulatorPreviewVisual(
+                    container = colors.accentLavender,
+                    tint = colors.brandSecondary,
+                    heading = "Foreign Currency Guard ($detectedForeign)",
+                    details = "Logged to Debug Log as [FOREIGN-CCY:$detectedForeign] only — not saved as RM and not routed to Blind-QR prompt."
+                )
                 blindProvider != null -> SimulatorPreviewVisual(
                     container = colors.accentLavender,
                     tint = colors.brandPrimary,
@@ -2038,7 +2091,7 @@ private fun ParserSimulatorSheet(onDismiss: () -> Unit) {
                     container = colors.surfaceSubtle,
                     tint = colors.textSecondary,
                     heading = "Ignored / Skipped",
-                    details = "Does not match a completed payment rule (or filtered as promo / OTP / top-up)."
+                    details = "Does not match a completed RM payment rule (or filtered as promo / OTP / top-up)."
                 )
             }
 
