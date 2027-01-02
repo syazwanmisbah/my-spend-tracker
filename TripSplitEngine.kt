@@ -1,6 +1,7 @@
 package com.personal.spendtracker
 
 import org.json.JSONObject
+import java.math.BigInteger
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -11,6 +12,7 @@ import kotlin.math.roundToLong
 
 enum class SplitMode(val label: String) {
     EQUAL("Equal"),
+    PERCENTAGE("Percentage"),
     CUSTOM("Custom");
 
     companion object {
@@ -40,7 +42,8 @@ data class TripParticipant(
 data class TripExpenseSplit(
     val expenseId: Long,
     val splitMode: SplitMode,
-    val sharesCents: Map<String, Long>
+    val sharesCents: Map<String, Long>,
+    val percentagesBps: Map<String, Int> = emptyMap()
 )
 
 /**
@@ -61,7 +64,8 @@ data class TripFriendExpense(
     val splitMode: SplitMode = SplitMode.EQUAL,
     val sharesCents: Map<String, Long>,
     val timestamp: Long = System.currentTimeMillis(),
-    val notes: String = ""
+    val notes: String = "",
+    val percentagesBps: Map<String, Int> = emptyMap()
 ) {
     val amountRm: Double
         get() = TripSplitEngine.centsToRm(amountCents)
@@ -132,6 +136,9 @@ object TripSplitEngine {
     const val ME_UID = "__ME__"
     const val ME_NAME = "Me"
 
+    /** 100.00% expressed in integer basis points (1 bps = 0.01%). */
+    const val TOTAL_PERCENT_BPS = 10_000
+
     fun rmToCents(amountRm: Double): Long {
         if (amountRm.isNaN() || amountRm.isInfinite() || amountRm <= 0.0) return 0L
         return (amountRm * 100.0).roundToLong().coerceAtLeast(0L)
@@ -153,6 +160,49 @@ object TripSplitEngine {
         )
     }
 
+    /**
+     * Exact string-to-basis-points parser supporting up to 2 decimal places (e.g. "33.34" -> 3334,
+     * "12.5" -> 1250, "50" -> 5000). Values above 100% are intentionally NOT clamped so callers
+     * can display the exact overage and disable Save.
+     */
+    fun parsePercentInputToBps(raw: String): Int {
+        val cleaned = raw.trim().replace(',', '.')
+        if (cleaned.isBlank()) return 0
+        val parts = cleaned.split('.', limit = 2)
+        val whole = parts[0].filter { it.isDigit() }.toLongOrNull() ?: 0L
+        val decDigits = parts.getOrNull(1)?.filter { it.isDigit() }.orEmpty()
+        val frac = when (decDigits.length) {
+            0 -> 0L
+            1 -> (decDigits.toLongOrNull() ?: 0L) * 10L
+            else -> decDigits.take(2).toLongOrNull() ?: 0L
+        }
+        return (whole * 100L + frac).coerceIn(0L, 1_000_000L).toInt()
+    }
+
+    /**
+     * Formats basis points for editable percentage inputs (e.g. 5000 -> "50", 1250 -> "12.5",
+     * 3334 -> "33.34", 0 -> "").
+     */
+    fun formatBpsPlainInput(bps: Int): String {
+        if (bps <= 0) return ""
+        val whole = bps / 100
+        val frac = bps % 100
+        return when {
+            frac == 0 -> whole.toString()
+            frac % 10 == 0 -> "$whole.${frac / 10}"
+            else -> String.format(Locale.US, "%d.%02d", whole, frac)
+        }
+    }
+
+    /**
+     * Formats basis points with 2 decimal places for summary/status labels (e.g. 3334 -> "33.34%").
+     */
+    fun formatBpsLabel(bps: Int): String {
+        val absBps = abs(bps.toLong())
+        val prefix = if (bps < 0) "-" else ""
+        return String.format(Locale.US, "%s%d.%02d%%", prefix, absBps / 100L, absBps % 100L)
+    }
+
     fun buildParticipants(members: List<TripMember>): List<TripParticipant> {
         val list = mutableListOf(TripParticipant(uid = ME_UID, name = ME_NAME, isMe = true))
         members
@@ -165,8 +215,28 @@ object TripSplitEngine {
         return list
     }
 
+    private fun orderUids(
+        uids: Collection<String>,
+        orderedParticipants: List<TripParticipant>? = null
+    ): List<String> {
+        val distinct = uids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        return if (orderedParticipants != null) {
+            val knownOrder = orderedParticipants.map { it.uid }
+            distinct.sortedWith(
+                compareBy<String> { uid ->
+                    val idx = knownOrder.indexOf(uid)
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                }.thenBy { it }
+            )
+        } else {
+            distinct.sortedWith(
+                compareBy<String> { if (it == ME_UID) 0 else 1 }.thenBy { it }
+            )
+        }
+    }
+
     /**
-     * Splits `totalCents` equally across `participantUids` in exact integer sen so the sum of
+     * Splits `totalCents` equally across `selectedUids` in exact integer sen so the sum of
      * returned shares ALWAYS equals `totalCents`. Remainder sen (+1 each) are assigned
      * deterministically in the order of `orderedParticipants` (Me first, then friends alphabetically).
      */
@@ -176,22 +246,8 @@ object TripSplitEngine {
         orderedParticipants: List<TripParticipant>? = null
     ): Map<String, Long> {
         val cleanTotal = totalCents.coerceAtLeast(0L)
-        val distinctSelected = selectedUids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        if (distinctSelected.isEmpty()) return emptyMap()
-
-        val orderedUids = if (orderedParticipants != null) {
-            val knownOrder = orderedParticipants.map { it.uid }
-            distinctSelected.sortedWith(
-                compareBy<String> { uid ->
-                    val idx = knownOrder.indexOf(uid)
-                    if (idx >= 0) idx else Int.MAX_VALUE
-                }.thenBy { it }
-            )
-        } else {
-            distinctSelected.sortedWith(
-                compareBy<String> { if (it == ME_UID) 0 else 1 }.thenBy { it }
-            )
-        }
+        val orderedUids = orderUids(selectedUids, orderedParticipants)
+        if (orderedUids.isEmpty()) return emptyMap()
 
         val count = orderedUids.size
         val baseShare = cleanTotal / count
@@ -208,16 +264,225 @@ object TripSplitEngine {
     }
 
     /**
+     * Splits 100.00% (`10_000` bps) equally across `selectedUids` so the sum ALWAYS equals
+     * exact `10_000` bps (e.g. 3 people -> 33.34%, 33.33%, 33.33%).
+     */
+    fun computeEqualPercentagesBps(
+        selectedUids: Collection<String>,
+        orderedParticipants: List<TripParticipant>? = null
+    ): Map<String, Int> {
+        val orderedUids = orderUids(selectedUids, orderedParticipants)
+        if (orderedUids.isEmpty()) return emptyMap()
+
+        val count = orderedUids.size
+        val baseBps = TOTAL_PERCENT_BPS / count
+        val remainder = TOTAL_PERCENT_BPS % count
+
+        val out = LinkedHashMap<String, Int>(count)
+        orderedUids.forEachIndexed { index, uid ->
+            val bps = baseBps + if (index < remainder) 1 else 0
+            if (bps > 0) {
+                out[uid] = bps
+            }
+        }
+        return out
+    }
+
+    /**
+     * Splits whatever percentage remains under 100.00% equally across `unfilledUids`,
+     * leaving filled participants' entered percentages untouched.
+     */
+    fun splitRemainingPercentageEquallyBps(
+        currentBps: Map<String, Int>,
+        unfilledUids: Collection<String>,
+        orderedParticipants: List<TripParticipant>? = null
+    ): Map<String, Int> {
+        val orderedUnfilled = orderUids(unfilledUids, orderedParticipants)
+        if (orderedUnfilled.isEmpty()) return currentBps
+        val unfilledSet = orderedUnfilled.toSet()
+
+        val usedBps = currentBps.entries
+            .filter { it.key !in unfilledSet && it.value > 0 }
+            .sumOf { it.value }
+        val remainingBps = (TOTAL_PERCENT_BPS - usedBps).coerceAtLeast(0)
+        if (remainingBps <= 0) return currentBps
+
+        val count = orderedUnfilled.size
+        val baseBps = remainingBps / count
+        val remainder = remainingBps % count
+
+        val out = LinkedHashMap<String, Int>()
+        for ((uid, bps) in currentBps) {
+            if (uid !in unfilledSet && bps > 0) {
+                out[uid] = bps
+            }
+        }
+        orderedUnfilled.forEachIndexed { index, uid ->
+            val assigned = baseBps + if (index < remainder) 1 else 0
+            if (assigned > 0) {
+                out[uid] = assigned
+            }
+        }
+        return out
+    }
+
+    /**
+     * Live HALF_UP RM-sen preview for a single participant while typing percentages
+     * (shows exact `% of total` without scaling even when total is not yet 100%).
+     */
+    fun previewShareFromBpsCents(totalCents: Long, bps: Int): Long {
+        if (totalCents <= 0L || bps <= 0) return 0L
+        val num = BigInteger.valueOf(totalCents).multiply(BigInteger.valueOf(bps.toLong()))
+        val half = BigInteger.valueOf((TOTAL_PERCENT_BPS / 2).toLong())
+        val denom = BigInteger.valueOf(TOTAL_PERCENT_BPS.toLong())
+        return num.add(half).divide(denom).toLong().coerceAtLeast(0L)
+    }
+
+    /**
+     * Converts integer basis-point percentages into exact integer sen shares using
+     * exact BigInteger largest-remainder rounding so shares ALWAYS add up to `totalCents`.
+     * Tie-breaking follows `orderedParticipants` (Me first, then friends alphabetically).
+     */
+    fun computeSharesFromPercentagesBps(
+        totalCents: Long,
+        percentagesBps: Map<String, Int>,
+        orderedParticipants: List<TripParticipant>? = null
+    ): Map<String, Long> {
+        val cleanTotal = totalCents.coerceAtLeast(0L)
+        if (cleanTotal == 0L) return emptyMap()
+
+        val valid = percentagesBps.filter { it.key.isNotBlank() && it.value > 0 }
+        if (valid.isEmpty()) return mapOf(ME_UID to cleanTotal)
+
+        val orderedKeys = orderUids(valid.keys, orderedParticipants)
+        val denomLong = valid.values.sumOf { it.toLong() }
+        if (denomLong <= 0L) return mapOf(ME_UID to cleanTotal)
+
+        val totalBig = BigInteger.valueOf(cleanTotal)
+        val denomBig = BigInteger.valueOf(denomLong)
+
+        data class PctAllocation(
+            val uid: String,
+            val orderIndex: Int,
+            val floorCents: Long,
+            val remainder: BigInteger
+        )
+
+        val allocations = orderedKeys.mapIndexed { idx, uid ->
+            val bps = valid[uid] ?: 0
+            val divRem = totalBig.multiply(BigInteger.valueOf(bps.toLong())).divideAndRemainder(denomBig)
+            PctAllocation(
+                uid = uid,
+                orderIndex = idx,
+                floorCents = divRem[0].toLong().coerceAtLeast(0L),
+                remainder = divRem[1]
+            )
+        }
+
+        val floorSum = allocations.sumOf { it.floorCents }
+        var leftover = (cleanTotal - floorSum).coerceAtLeast(0L).toInt()
+
+        val rankedForBonus = allocations.sortedWith(
+            compareByDescending<PctAllocation> { it.remainder }
+                .thenBy { it.orderIndex }
+        )
+
+        val bonusByUid = mutableMapOf<String, Long>()
+        for (item in rankedForBonus) {
+            if (leftover <= 0) break
+            bonusByUid[item.uid] = (bonusByUid[item.uid] ?: 0L) + 1L
+            leftover--
+        }
+
+        val out = LinkedHashMap<String, Long>()
+        for (alloc in allocations) {
+            val updated = alloc.floorCents + (bonusByUid[alloc.uid] ?: 0L)
+            if (updated > 0L) {
+                out[alloc.uid] = updated
+            }
+        }
+        return out
+    }
+
+    /**
+     * Derives exact `10_000`-bps percentages from existing cent shares via largest-remainder rounding
+     * (used as a defensive fallback if a percentage split ever lacked stored `percentages_json`).
+     */
+    fun deriveFallbackPercentagesBps(
+        sharesCents: Map<String, Long>,
+        orderedParticipants: List<TripParticipant>? = null
+    ): Map<String, Int> {
+        val valid = sharesCents.filter { it.key.isNotBlank() && it.value > 0L }
+        if (valid.isEmpty()) return emptyMap()
+
+        val orderedKeys = orderUids(valid.keys, orderedParticipants)
+        val totalCents = valid.values.sum()
+        if (totalCents <= 0L) return emptyMap()
+
+        val totalBpsBig = BigInteger.valueOf(TOTAL_PERCENT_BPS.toLong())
+        val denomBig = BigInteger.valueOf(totalCents)
+
+        data class BpsAllocation(
+            val uid: String,
+            val orderIndex: Int,
+            val floorBps: Int,
+            val remainder: BigInteger
+        )
+
+        val allocations = orderedKeys.mapIndexed { idx, uid ->
+            val cents = valid[uid] ?: 0L
+            val divRem = BigInteger.valueOf(cents).multiply(totalBpsBig).divideAndRemainder(denomBig)
+            BpsAllocation(
+                uid = uid,
+                orderIndex = idx,
+                floorBps = divRem[0].toInt().coerceAtLeast(0),
+                remainder = divRem[1]
+            )
+        }
+
+        val floorSum = allocations.sumOf { it.floorBps }
+        var leftover = (TOTAL_PERCENT_BPS - floorSum).coerceAtLeast(0)
+
+        val rankedForBonus = allocations.sortedWith(
+            compareByDescending<BpsAllocation> { it.remainder }
+                .thenBy { it.orderIndex }
+        )
+
+        val bonusByUid = mutableMapOf<String, Int>()
+        for (item in rankedForBonus) {
+            if (leftover <= 0) break
+            bonusByUid[item.uid] = (bonusByUid[item.uid] ?: 0) + 1
+            leftover--
+        }
+
+        val out = LinkedHashMap<String, Int>()
+        for (alloc in allocations) {
+            val updated = alloc.floorBps + (bonusByUid[alloc.uid] ?: 0)
+            if (updated > 0) {
+                out[alloc.uid] = updated
+            }
+        }
+        return out
+    }
+
+    /**
      * Proportionally rescales an existing share map in exact integer sen when an expense's RM amount
      * is edited later (for example, correcting a foreign card transaction once the statement settles).
+     * When `mode == SplitMode.PERCENTAGE` and `percentagesBps` is present, recomputes directly from
+     * the saved percentages so exact basis points are preserved.
      */
     fun rescaleSharesToTotalCents(
         existingShares: Map<String, Long>,
         mode: SplitMode,
         newTotalCents: Long,
-        orderedParticipants: List<TripParticipant>? = null
+        orderedParticipants: List<TripParticipant>? = null,
+        percentagesBps: Map<String, Int> = emptyMap()
     ): Map<String, Long> {
         val cleanNewTotal = newTotalCents.coerceAtLeast(0L)
+        if (mode == SplitMode.PERCENTAGE && percentagesBps.values.any { it > 0 }) {
+            return computeSharesFromPercentagesBps(cleanNewTotal, percentagesBps, orderedParticipants)
+        }
+
         val positiveEntries = existingShares.filter { it.key.isNotBlank() && it.value > 0L }
         if (positiveEntries.isEmpty()) {
             return mapOf(ME_UID to cleanNewTotal)
@@ -303,6 +568,34 @@ object TripSplitEngine {
         }.getOrDefault(emptyMap())
     }
 
+    fun serializePercentagesJson(percentagesBps: Map<String, Int>): String {
+        val obj = JSONObject()
+        for ((uid, bps) in percentagesBps) {
+            val cleanUid = uid.trim()
+            if (cleanUid.isNotBlank() && bps > 0) {
+                obj.put(cleanUid, bps)
+            }
+        }
+        return obj.toString()
+    }
+
+    fun parsePercentagesJson(rawJson: String?): Map<String, Int> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(rawJson)
+            val map = LinkedHashMap<String, Int>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next().trim()
+                val v = obj.optInt(k, 0)
+                if (k.isNotBlank() && v > 0) {
+                    map[k] = v
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
     /**
      * True when a split map represents the default unsplit personal state ("Paid by Me, 100% for Me").
      */
@@ -320,23 +613,37 @@ object TripSplitEngine {
         split: TripExpenseSplit?
     ): Long {
         val totalCents = rmToCents(expense.amount)
-        if (split == null || split.sharesCents.isEmpty()) return totalCents
-        val normalized = normalizeSharesAgainstTotal(split.sharesCents, split.splitMode, totalCents)
+        if (split == null || (split.sharesCents.isEmpty() && split.percentagesBps.isEmpty())) {
+            return totalCents
+        }
+        val normalized = normalizeSharesAgainstTotal(
+            rawShares = split.sharesCents,
+            mode = split.splitMode,
+            expectedTotalCents = totalCents,
+            percentagesBps = split.percentagesBps
+        )
         return normalized[ME_UID] ?: 0L
     }
 
     private fun normalizeSharesAgainstTotal(
         rawShares: Map<String, Long>,
         mode: SplitMode,
-        expectedTotalCents: Long
+        expectedTotalCents: Long,
+        percentagesBps: Map<String, Int> = emptyMap()
     ): Map<String, Long> {
         val valid = rawShares.filter { it.key.isNotBlank() && it.value > 0L }
-        if (valid.isEmpty()) return mapOf(ME_UID to expectedTotalCents)
+        if (valid.isEmpty()) {
+            return if (mode == SplitMode.PERCENTAGE && percentagesBps.values.any { it > 0 }) {
+                computeSharesFromPercentagesBps(expectedTotalCents, percentagesBps)
+            } else {
+                mapOf(ME_UID to expectedTotalCents)
+            }
+        }
         val sum = valid.values.sum()
         return if (sum == expectedTotalCents) {
             valid
         } else {
-            rescaleSharesToTotalCents(valid, mode, expectedTotalCents)
+            rescaleSharesToTotalCents(valid, mode, expectedTotalCents, percentagesBps = percentagesBps)
         }
     }
 
@@ -377,10 +684,15 @@ object TripSplitEngine {
             paidByUid[ME_UID] = (paidByUid[ME_UID] ?: 0L) + totalCents
 
             val split = meExpenseSplits[exp.id]
-            if (split == null || split.sharesCents.isEmpty()) {
+            if (split == null || (split.sharesCents.isEmpty() && split.percentagesBps.isEmpty())) {
                 shareByUid[ME_UID] = (shareByUid[ME_UID] ?: 0L) + totalCents
             } else {
-                val normalized = normalizeSharesAgainstTotal(split.sharesCents, split.splitMode, totalCents)
+                val normalized = normalizeSharesAgainstTotal(
+                    rawShares = split.sharesCents,
+                    mode = split.splitMode,
+                    expectedTotalCents = totalCents,
+                    percentagesBps = split.percentagesBps
+                )
                 if (!isMeOnlyShareMap(normalized, totalCents)) {
                     activeSplitMeCount++
                 }
@@ -400,10 +712,15 @@ object TripSplitEngine {
             ensureParticipant(fExp.paidByMemberUid)
             paidByUid[fExp.paidByMemberUid] = (paidByUid[fExp.paidByMemberUid] ?: 0L) + totalCents
 
-            val normalized = if (fExp.sharesCents.isEmpty()) {
+            val normalized = if (fExp.sharesCents.isEmpty() && fExp.percentagesBps.isEmpty()) {
                 mapOf(fExp.paidByMemberUid to totalCents)
             } else {
-                normalizeSharesAgainstTotal(fExp.sharesCents, fExp.splitMode, totalCents)
+                normalizeSharesAgainstTotal(
+                    rawShares = fExp.sharesCents,
+                    mode = fExp.splitMode,
+                    expectedTotalCents = totalCents,
+                    percentagesBps = fExp.percentagesBps
+                )
             }
 
             for ((uid, shareCents) in normalized) {
