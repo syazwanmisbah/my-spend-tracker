@@ -307,7 +307,7 @@ fun DashboardHeroHeader(
                 activeAccountFilterLabel != null ->
                     "${activeAccountFilterLabel.uppercase(Locale.US)} SPENDING"
                 selectedCategory.equals("All", ignoreCase = true) ->
-                    "OVERALL SPENDING (ALL METHODS)"
+                    "EVERYDAY SPENDING (ALL METHODS)"
                 else ->
                     "${selectedCategory.uppercase(Locale.US)} SPENDING"
             }
@@ -646,7 +646,7 @@ fun FinancialOverviewGrid(
                 modifier = Modifier.weight(1f),
                 title = "Total Expenses",
                 value = formatFintechMoney(totalExpenses, masked = amountsHidden),
-                subtitle = if (isAllTimeMode) "All-time outflow" else "Monthly outflow",
+                subtitle = if (isAllTimeMode) "All-time everyday" else "Monthly everyday",
                 icon = SpendIcons.TrendDown,
                 iconTint = colors.brandSecondary,
                 iconContainer = colors.accentLavender
@@ -692,7 +692,7 @@ fun FinancialOverviewGrid(
                     modifier = Modifier.weight(1f),
                     title = "Total Expenses",
                     value = formatFintechMoney(totalExpenses, masked = amountsHidden),
-                    subtitle = if (isAllTimeMode) "All-time outflow" else "Monthly outflow",
+                    subtitle = if (isAllTimeMode) "All-time everyday" else "Monthly everyday",
                     icon = SpendIcons.TrendDown,
                     iconTint = colors.brandSecondary,
                     iconContainer = colors.accentLavender
@@ -943,7 +943,7 @@ fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * E. Fintech Transaction Card with Account/Pick-Card Status, Swipe-to-Delete & Accessible Menu
+ * E. Fintech Transaction Card with Account/Pick-Card Status, FX Metadata, Move-to-Trip & Swipe-to-Delete
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -954,6 +954,7 @@ fun ExpenseCard(
     onCategorize: () -> Unit,
     onEditDetails: () -> Unit = onCategorize,
     onPickCard: (() -> Unit)? = null,
+    onMoveToTrip: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val colors = SpendTheme.colors
@@ -1138,6 +1139,17 @@ fun ExpenseCard(
                         )
                     }
 
+                    if (item.hasForeignFx) {
+                        Text(
+                            text = "${formatForeignAmountText(item.foreignAmount, item.foreignCurrency, amountsHidden)} @ ${formatExchangeRateText(item.exchangeRate)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.brandSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     if (item.notes.isNotBlank()) {
                         Text(
                             text = item.notes,
@@ -1206,7 +1218,7 @@ fun ExpenseCard(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Edit transaction") },
+                                text = { Text(if (item.hasForeignFx) "Edit / Correct RM amount" else "Edit transaction") },
                                 leadingIcon = {
                                     Icon(SpendIcons.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                                 },
@@ -1225,6 +1237,18 @@ fun ExpenseCard(
                                     onCategorize()
                                 }
                             )
+                            if (!item.isIncome && onMoveToTrip != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (item.isTripRecord) "Move trip / Everyday…" else "Move to trip…") },
+                                    leadingIcon = {
+                                        Icon(SpendIcons.Plane, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onMoveToTrip()
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Delete", color = colors.danger) },
                                 leadingIcon = {
@@ -1785,9 +1809,9 @@ fun EmptyTransactionsCard(
 
             Text(
                 text = when {
-                    hasActiveFilters -> "No matching transactions"
-                    selectedFilter.equals("All", ignoreCase = true) -> "No transactions yet"
-                    else -> "No '$selectedFilter' transactions"
+                    hasActiveFilters -> "No matching everyday transactions"
+                    selectedFilter.equals("All", ignoreCase = true) -> "No everyday transactions yet"
+                    else -> "No '$selectedFilter' everyday transactions"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -1798,7 +1822,7 @@ fun EmptyTransactionsCard(
                 text = when {
                     hasActiveFilters -> "Try adjusting your account filter, search query, or date range."
                     isAllTime -> "Make a card or QR payment for Auto-Listener to log it, or add one manually."
-                    else -> "Nothing recorded for this month yet. Switch period or tap below to add one."
+                    else -> "Nothing recorded for everyday spending this month yet. Switch period or tap below to add one."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary
