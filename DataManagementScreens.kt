@@ -111,7 +111,7 @@ object BackupPreferences {
     ) {
         init(context)
         val now = System.currentTimeMillis()
-        val cleanName = fileName.trim().ifBlank { "spend-backup.json" }
+        val cleanName = fileName.trim().ifBlank { "kirakira-backup.json" }
         lastBackupAt = now
         lastBackupFileName = cleanName
         lastBackupSizeBytes = sizeBytes
@@ -141,7 +141,7 @@ object BackupPreferences {
     ) {
         init(context)
         val now = System.currentTimeMillis()
-        val cleanName = fileName.trim().ifBlank { "backup.json" }
+        val cleanName = fileName.trim().ifBlank { "kirakira-backup.json" }
         lastRestoreAt = now
         lastRestoreFileName = cleanName
         lastRestoreAdded = added
@@ -258,7 +258,7 @@ private fun inspectBackupJsonFile(
     val appId = root.optString("app", "")
     val version = root.optInt("version", -1)
     require(appId == "my-spend-tracker" && version == 1) {
-        "Unrecognised backup header. Expected a My Spend Tracker v1 JSON backup."
+        "Unrecognised backup header. Expected a ${AppBrand.NAME} v1 JSON backup."
     }
 
     val catArray = root.optJSONArray("categories")
@@ -485,7 +485,7 @@ fun BackupRestoreScreen(
 
             val rawJson = rawBytes.toString(Charsets.UTF_8)
             val inspected = inspectBackupJsonFile(
-                fileName = queriedName ?: "backup.json",
+                fileName = queriedName ?: "kirakira-backup.json",
                 reportedSize = queriedSize ?: rawBytes.size.toLong(),
                 rawJson = rawJson
             )
@@ -576,7 +576,7 @@ fun BackupRestoreScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Local JSON vault & non-destructive merge",
+                            text = "${AppBrand.NAME} local JSON vault & safe merge",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -657,7 +657,7 @@ fun BackupRestoreScreen(
 
     if (showCreateBackupConfirm) {
         val dateStamp = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
-        val defaultFileName = "spend-backup-$dateStamp.json"
+        val defaultFileName = "kirakira-backup-$dateStamp.json"
 
         AlertDialog(
             onDismissRequest = { showCreateBackupConfirm = false },
@@ -668,7 +668,7 @@ fun BackupRestoreScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Export a complete snapshot of your data to a location of your choice.",
+                        text = "Export a complete snapshot of your ${AppBrand.NAME} data to a location of your choice.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -756,7 +756,7 @@ fun BackupRestoreScreen(
                         ) {
                             MetadataRow("File Name", fileInfo.fileName, monospace = true)
                             MetadataRow("File Size", formatByteSize(fileInfo.sizeBytes))
-                            MetadataRow("Format", "My Spend Tracker JSON v${fileInfo.schemaVersion}")
+                            MetadataRow("Format", "${AppBrand.NAME} JSON v${fileInfo.schemaVersion}")
                             MetadataRow(
                                 "Transactions",
                                 "${fileInfo.transactionCount} (${fileInfo.expenseCount} exp • ${fileInfo.incomeCount} inc)"
@@ -1309,10 +1309,10 @@ private fun LastBackupFileDetailsCard(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    MetadataRow("Last File", lastBackupFileName.ifBlank { "spend-backup.json" }, monospace = true)
+                    MetadataRow("Last File", lastBackupFileName.ifBlank { "kirakira-backup.json" }, monospace = true)
                     MetadataRow("Exported On", formatBackupTimestamp(lastBackupAt))
                     MetadataRow("File Size", formatByteSize(lastBackupSizeBytes))
-                    MetadataRow("Schema", "my-spend-tracker • JSON v1 (UTF-8)")
+                    MetadataRow("Schema", "${AppBrand.NAME} • JSON v1 (UTF-8)")
                     MetadataRow(
                         "Saved Contents",
                         "$lastBackupTxCount tx • $lastBackupCatCount categories • $lastBackupCardCount cards • $lastBackupShopCount shops"
@@ -1334,7 +1334,7 @@ private fun LastBackupFileDetailsCard(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    MetadataRow("Last Restore File", lastRestoreFileName.ifBlank { "backup.json" }, monospace = true)
+                    MetadataRow("Last Restore File", lastRestoreFileName.ifBlank { "kirakira-backup.json" }, monospace = true)
                     MetadataRow("Restored On", formatBackupTimestamp(lastRestoreAt))
                     MetadataRow("Merge Summary", "+$lastRestoreAdded added • $lastRestoreSkipped skipped")
                 }
@@ -1360,7 +1360,7 @@ private fun BackupSafetyGuaranteesCard() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SafetyBulletRow(
                 title = "Complete Fidelity",
-                body = "Saves every transaction field (exact timestamps, payment methods, notes, and listener package tags), categories (pins, budgets, custom colours & icons), learned merchant rules, and credit cards."
+                body = "Saves every transaction field (timestamps, payment methods, notes, and listener package tags), categories (pins, budgets, custom colours & icons), learned merchant rules, and credit cards."
             )
             SafetyBulletRow(
                 title = "Non-Destructive Merge",
