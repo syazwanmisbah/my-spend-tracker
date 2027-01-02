@@ -197,7 +197,7 @@ fun FintechBottomNavBar(
 
 /**
  * Root Application Shell hosting the 5 Bottom Navigation tabs, persistent (+) FAB,
- * Travel Mode state, and shared modal workflows.
+ * Travel Mode & Group Split state, and shared modal workflows.
  */
 @Composable
 fun AppNavigationShell(
@@ -223,6 +223,10 @@ fun AppNavigationShell(
 
     var expenses by remember { mutableStateOf(db.getAll()) }
     var trips by remember { mutableStateOf(db.getTrips()) }
+    var tripMembers by remember { mutableStateOf(db.getAllTripMembers()) }
+    var meExpenseSplits by remember { mutableStateOf(db.getAllTripExpenseSplits()) }
+    var friendExpenses by remember { mutableStateOf(db.getAllTripFriendExpenses()) }
+    var tripSettlements by remember { mutableStateOf(db.getAllTripSettlements()) }
     var categories by remember { mutableStateOf(db.getCategories()) }
     var creditCards by remember { mutableStateOf(CardAccountsRegistry.getCards(context)) }
 
@@ -265,6 +269,17 @@ fun AppNavigationShell(
         }
     }
 
+    fun reloadAllDbState() {
+        expenses = db.getAll()
+        trips = db.getTrips()
+        tripMembers = db.getAllTripMembers()
+        meExpenseSplits = db.getAllTripExpenseSplits()
+        friendExpenses = db.getAllTripFriendExpenses()
+        tripSettlements = db.getAllTripSettlements()
+        categories = db.getCategories()
+        creditCards = CardAccountsRegistry.getCards(context)
+    }
+
     LaunchedEffect(Unit) {
         if (!notifPermOn && Build.VERSION.SDK_INT >= 33) {
             permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -287,10 +302,7 @@ fun AppNavigationShell(
     }
 
     LaunchedEffect(resumeTick, LiveSync.revision, CardAccountsRegistry.revision) {
-        expenses = db.getAll()
-        trips = db.getTrips()
-        categories = db.getCategories()
-        creditCards = CardAccountsRegistry.getCards(context)
+        reloadAllDbState()
         if (selectedFilter != "All" && categories.none { it.name.equals(selectedFilter, true) }) {
             selectedFilter = "All"
         }
@@ -489,6 +501,11 @@ fun AppNavigationShell(
                             trips = trips,
                             allTransactions = expenses,
                             creditCards = creditCards,
+                            categories = categories,
+                            allTripMembers = tripMembers,
+                            allMeSplits = meExpenseSplits,
+                            allFriendExpenses = friendExpenses,
+                            allTripSettlements = tripSettlements,
                             onOpenAddForTrip = { targetTrip ->
                                 addTransactionDefaultTripId = targetTrip.id
                                 showAddTransaction = true
@@ -652,6 +669,7 @@ fun AppNavigationShell(
     }
 
     pendingDeleteExpense?.let { target ->
+        val savedSplitBeforeDelete = remember(target.id) { meExpenseSplits[target.id] }
         DeleteDialog(
             target = target,
             onDismiss = { pendingDeleteExpense = null },
@@ -673,11 +691,18 @@ fun AppNavigationShell(
                         } else {
                             target.pkg
                         }
-                        db.insertIfNotDuplicate(
+                        val restored = db.insertIfNotDuplicate(
                             expense = target.copy(id = 0, pkg = restorePkg),
                             bypassDedup = true,
                             explicitEveryday = (target.tripId == null)
                         )
+                        if (restored != null && savedSplitBeforeDelete != null && restored.isTripRecord) {
+                            db.saveMeExpenseSplit(
+                                expenseId = restored.id,
+                                splitMode = savedSplitBeforeDelete.splitMode,
+                                sharesCents = savedSplitBeforeDelete.sharesCents
+                            )
+                        }
                     }
                 }
             }
@@ -729,10 +754,7 @@ fun AppNavigationShell(
             categories = categories,
             creditCards = creditCards,
             onDataRestored = { _, _ ->
-                expenses = db.getAll()
-                trips = db.getTrips()
-                categories = db.getCategories()
-                creditCards = CardAccountsRegistry.getCards(context)
+                reloadAllDbState()
             },
             onDismiss = { showBackupRestoreDialog = false }
         )
