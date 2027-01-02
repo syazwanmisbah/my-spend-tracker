@@ -1,5 +1,6 @@
 package com.personal.spendtracker
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,6 +22,9 @@ fun DeleteDialog(target: Expense, onDismiss: () -> Unit, onConfirm: () -> Unit) 
     val colors = SpendTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
         title = { Text("Delete Transaction?") },
         text = {
             Text(
@@ -30,10 +33,13 @@ fun DeleteDialog(target: Expense, onDismiss: () -> Unit, onConfirm: () -> Unit) 
         },
         confirmButton = {
             Button(
-                colors = ButtonDefaults.buttonColors(containerColor = colors.danger),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.dangerSolid,
+                    contentColor = colors.onDangerSolid
+                ),
                 onClick = onConfirm
             ) {
-                Text("Delete", color = Color.White)
+                Text("Delete", color = colors.onDangerSolid)
             }
         },
         dismissButton = {
@@ -57,6 +63,9 @@ fun CategorizeDialog(
 
     AlertDialog(
         onDismissRequest = { onDismiss() },
+        containerColor = colors.surfaceCard,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
         title = {
             Text("Categorise ${formatFintechMoney(target.amount, masked = false)}")
         },
@@ -85,6 +94,10 @@ fun CategorizeDialog(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isCurrent) colors.accentLavender else colors.surfaceSubtle,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCurrent) colors.brandPrimary else colors.cardBorder
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -139,14 +152,21 @@ fun CategorizeDialog(
                         onValueChange = { quickNewCat = it },
                         label = { Text("Or new category") },
                         singleLine = true,
+                        shape = RoundedCornerShape(SpendRadius.md),
                         modifier = Modifier.weight(1f)
                     )
-                    Button(onClick = {
-                        if (quickNewCat.isNotBlank()) {
-                            db.updateCategory(target.id, quickNewCat.trim())
-                            onDismiss()
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brandPrimary,
+                            contentColor = colors.onBrandPrimary
+                        ),
+                        onClick = {
+                            if (quickNewCat.isNotBlank()) {
+                                db.updateCategory(target.id, quickNewCat.trim())
+                                onDismiss()
+                            }
                         }
-                    }) {
+                    ) {
                         Text("Set")
                     }
                 }
